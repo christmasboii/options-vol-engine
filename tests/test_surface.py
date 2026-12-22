@@ -154,3 +154,44 @@ def test_flat_vol_baseline_is_the_best_constant():
     grid = np.linspace(0.3, 0.9, 6001)
     losses = [np.sum((weight * (iv - v)) ** 2) for v in grid]
     assert surface.flat_vol(iv, weight) == pytest.approx(grid[int(np.argmin(losses))], abs=1e-4)
+
+
+def test_bootstrap_resamples_days_not_quotes():
+    """All quotes of a day share one error, so 400 quotes on 4 days carry 4 observations, not 400."""
+    day = np.repeat(pd.date_range("2023-06-01", periods=4), 100)
+    errors = pd.DataFrame({"day": day, "method": "svi", "vol": np.repeat([0.0, 0.0, 0.0, 4.0], 100)})
+    boot = surface._bootstrap_days(errors, "vol", ["svi"])[:, 0]
+    assert set(np.round(boot**2, 6)) == {0.0, 4.0, 8.0, 12.0, 16.0}
+
+
+def _fit(day_shift: int, level: float, days=(30, 90)):
+    q = make_quotes(lambda k, tau: level + 0.3 * k**2, dict.fromkeys(days, 30_000.0))
+    q["ts"] += pd.Timedelta(days=day_shift)
+    vols = surface.otm_vols(q, surface.implied_forwards(q))
+    fit = surface._fit_snapshot(vols)
+    for s in fit["slices"].values():
+        s["forward"] = 30_000.0
+    return vols, fit
+
+
+def test_stability_uses_yesterdays_smile():
+    (v0, f0), (v1, f1) = _fit(0, 0.50), _fit(1, 0.60)
+    m = surface.stability_test(pd.concat([v0, v1]), [f0, f1])["methods"]
+    assert m["svi_same_moneyness"]["iv_rmse"] == pytest.approx(10, abs=0.1)  # level rose by 10 points
+    assert m["svi_shape_todays_atm"]["iv_rmse"] == pytest.approx(0, abs=0.1)  # the shape did not change
+
+
+def test_calendar_check_flags_falling_total_variance():
+    k, slices = np.linspace(-0.3, 0.3, 9), {}
+    for tau, vol in ((0.1, 0.9), (0.2, 0.4)):  # w falls from 0.081 to 0.032
+        s = SVISlice.fit(k, np.full(9, vol), tau)
+        slices[tau] = {"free": s, "clean": s, "k": k}
+    ssvi = SSVISurface.fit(np.tile(k, 2), np.repeat([0.9, 0.4], 9), np.repeat([0.1, 0.2], 9))
+    d = surface.arbitrage_diagnostics([{"slices": slices, "ssvi": ssvi}])
+    assert (d["calendar_share_svi_quoted_strikes"], d["calendar_share_ssvi_wide"]) == (1.0, 0.0)
+
+
+def test_wide_parity_pairs_are_dropped():
+    q = make_quotes(skewed, {30: 30_000.0})
+    q["bid"], q["ask"] = q["mid"] - 1_000, q["mid"] + 1_000  # call + put spread is over 5% of every strike
+    assert surface.implied_forwards(q).empty

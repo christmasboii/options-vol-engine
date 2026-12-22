@@ -106,3 +106,42 @@ def test_real_data_has_few_incomplete_days():
     daily = fc.daily_variance(data.load_spot()["close"])
     assert np.isfinite(daily["rv"]).all() and (daily["rv"] > 0).all()
     assert (~daily["complete"]).sum() < 40
+
+
+def test_diebold_mariano_counts_overlap_by_hand():
+    """d = 1, 1, 0, 0 repeated: autocovariances are 1/4, 0, -1/4, 0 (up to end effects)."""
+    d = np.tile([1.0, 1.0, 0.0, 0.0], 25)
+    e = d - 0.5
+    result = fc.diebold_mariano(d, np.zeros(100), 7)
+    assert result["lags"] == 14
+    long_run = 0.25 + 2 * sum((1 - k / 15) * (e[k:] * e[:-k]).sum() / 100 for k in range(1, 15))
+    assert result["t"] == pytest.approx(0.5 / np.sqrt(long_run / 100))
+    assert fc.diebold_mariano(d, np.zeros(100) + 0.5, 1)["p"] == pytest.approx(1.0)  # two-sided
+
+
+def test_overlapping_losses_make_the_test_less_sure():
+    noise = np.random.default_rng(0).standard_normal(3000)
+    overlapping = 0.05 + pd.Series(noise).rolling(7).mean().dropna().to_numpy()
+    assert fc.diebold_mariano(overlapping, 0 * overlapping, 7)["t"] < 0.6 * overlapping.mean() / (
+        overlapping.std() / np.sqrt(len(overlapping)))
+
+
+def test_har_features_are_day_week_month():
+    rv = pd.Series(np.arange(1.0, 41.0))
+    np.testing.assert_allclose(fc.har_features(rv)[-1], [1, np.log(40), np.log(37), np.log(25.5)])
+
+
+def test_vol_points_annualises_over_365_days():
+    assert fc.vol_points(0.5**2 / 365.25) == pytest.approx(50)
+
+
+def test_implied_variance_is_daily_and_dated_to_the_day_just_ended():
+    from test_surface import make_quotes
+
+    quotes = make_quotes(lambda k, tau: 0.4 + 0.0 * k, {5: 30_000.0, 12: 30_000.0})
+    midnight = pd.Timestamp("2023-06-01")
+    shift = quotes["ts"] - midnight
+    quotes["ts"], quotes["expiry"] = midnight, quotes["expiry"] - shift
+    implied = fc.implied_variance(quotes, 7)
+    assert implied.index.tolist() == [pd.Timestamp("2023-05-31")]
+    assert implied.iloc[0] == pytest.approx(0.4**2 / 365.25, rel=1e-6)

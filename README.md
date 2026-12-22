@@ -6,7 +6,7 @@ models are implemented here, not imported.
 
 | Question | Result |
 |---|---|
-| Are the prices right? | Matches 12 textbook values (Hull, Haug; seven re-checked against a second source); put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
+| Are the prices right? | Matches 12 textbook values (Hull, Haug); put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
 | Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
 | Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026. Against a simple moving average (EWMA) the gain is only 2% and 10% |
 | What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
@@ -24,7 +24,8 @@ Because SVI fits each expiry separately, neighbouring expiries can still contrad
 in 0.2% of pairs within the quoted strikes, but 24% far outside them. **SSVI** fits all expiries with one surface and
 rules both out, at the price of a looser fit.
 
-**The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones.
+**The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones. Only two-sided quotes with a usable
+spread are used, so the figures describe the liquid part of the market.
 
 ![Held-out strikes](figures/heldout.png)
 
@@ -75,6 +76,9 @@ Sell an option at mid, hold spot Bitcoin against its delta, and settle at expiry
 Standard deviations and variance removed are before costs; the chart shows them after 5 bps. On simulated prices with known volatility, the same code reproduces the
 theoretical error to about 1% at 256 hedges. On real quotes the at-the-money error at hourly hedging is about five times what
 discrete hedging alone would cause, so most of the remaining risk comes from volatility changing and prices jumping.
+
+Using one at-the-money volatility for every delta hedges as well as using the full smile (0.61 against 0.63, a
+difference too small to measure). A better surface gives better prices here, not better hedges.
 
 **This is not a trading result.** After costs of 5 bps, average P&L cannot be told apart from zero, and the 993
 positions share only 21 expiry dates.
