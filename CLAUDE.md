@@ -1,0 +1,18 @@
+# Options and volatility engine
+
+Read this before starting work. `DESIGN.md` has the module contracts.
+
+- Never commit raw or derived per-contract market data. `data/` is git-ignored.
+- Every number in README.md must come from a file in `results/`, produced by `optvol run`.
+- Fast tests: `pytest -q -n 4`. Tests marked `data` skip themselves when the dataset is absent.
+
+## Lessons
+
+- **The hour label is the start of the hour, but the snapshot is taken at the end.** Matching the parity-implied forward to spot closes gave 3 bps at the end of the hour and 14 bps an hour either side. `data.py` sets `ts = date + hour + 1h`; using the label directly would leak an hour of future prices.
+- **`best_buy_iv` is empty in the whole archive, `best_ask_price` uses 1e8 for "no ask", and rows continue past expiry.** Bid and ask vols are computed from prices instead, and `clean_options` drops the rest.
+- **Spot is not the forward.** The parity-implied forward runs about 5% a year above spot, so vols computed off spot make calls and puts at the same strike disagree. Always use the implied forward.
+- **Unfiltered put-call pairs gave forwards up to 60% away from spot**, because deep in-the-money quotes are very wide. `implied_forwards` drops pairs wider than 5% of strike.
+- **A butterfly check on a coarse grid missed violations for short expiries** (3.7% of slices were left). The grid is now spaced geometrically around the quoted strikes.
+- **American puts looked 0.009 off the Longstaff-Schwartz table** until the tree was given the same 50 exercise dates a year. Match the contract before blaming the code.
+- **A Newton step landing exactly on the bracket edge was rejected**, so converged implied vols fell back to slow bisection. The bracket test is inclusive.
+- **A synthetic hedging test silently dropped its last expiry**, which had no snapshot at settlement. Assert the number of positions, not only the P&L.

@@ -1,0 +1,148 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from optvol import black, surface
+from optvol.data import have_data, load_options
+from optvol.surface import SSVISurface, SVISlice
+
+TS = pd.Timestamp("2023-06-01 12:00")
+STRIKES = np.arange(20000, 42001, 2000.0)
+
+
+def make_quotes(smile, forwards, strikes=STRIKES, half_spread=0.01):
+    """Synthetic calls and puts for one snapshot. smile(k, tau) -> vol; forwards maps days to forward."""
+    rows = []
+    for days, F in forwards.items():
+        tau = days / 365.25
+        for is_call in (True, False):
+            mid = black.price(F, strikes, tau, smile(np.log(strikes / F), tau), is_call)
+            rows.append(pd.DataFrame({
+                "ts": TS, "expiry": TS + pd.Timedelta(days=days), "strike": strikes, "is_call": is_call,
+                "bid": mid * (1 - half_spread), "ask": mid * (1 + half_spread), "mid": mid, "tau": tau}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def skewed(k, tau):
+    return SVISlice(0.01, 0.12, -0.3, 0.02, 0.15).vol(k) * 5
+
+
+def test_forwards_recovered_despite_an_outlier():
+    q = make_quotes(skewed, {30: 30123.0, 90: 30456.0})
+    bad = (q["strike"] == 30000) & q["is_call"]  # the strike nearest the money, so it is certainly used
+    q.loc[bad, ["bid", "ask", "mid"]] += 900.0
+    f = surface.implied_forwards(q)
+    assert (f["n_pairs"] == surface.N_PAIRS).all()
+    np.testing.assert_allclose(f["forward"], [30123.0, 30456.0], rtol=1e-9)
+
+
+def test_forward_needs_a_two_sided_pair():
+    q = make_quotes(skewed, {30: 30000.0})
+    q.loc[q["is_call"], ["ask", "mid"]] = np.nan
+    assert surface.implied_forwards(q).empty
+
+
+def test_otm_vols_recover_the_smile_and_apply_filters():
+    q = make_quotes(skewed, {30: 30100.0})
+    wide = q["strike"] == 28000
+    q.loc[wide, "bid"], q.loc[wide, "ask"] = 0.5 * q["mid"], 1.5 * q["mid"]
+    v = surface.otm_vols(q, surface.implied_forwards(q))
+    np.testing.assert_allclose(v["iv"], skewed(v["k"], v["tau"]), rtol=1e-6)
+    assert (v["is_call"] == (v["k"] >= 0)).all()
+    assert 28000 not in set(v["strike"])
+    assert (v["vega"] >= surface.MIN_VEGA).all()
+
+
+def test_svi_recovers_known_parameters():
+    true = SVISlice(0.02, 0.15, -0.35, 0.05, 0.2, tau=0.25)
+    k = np.linspace(-0.8, 0.8, 21)
+    fit = SVISlice.fit(k, true.vol(k), 0.25)
+    for name in ("a", "b", "rho", "m", "sigma"):
+        assert getattr(fit, name) == pytest.approx(getattr(true, name), abs=1e-3)
+
+
+def test_butterfly_g_matches_the_density():
+    """g is proportional to the second strike derivative of the call price."""
+    s, F, tau = SVISlice(0.02, 0.15, -0.35, 0.05, 0.2, tau=0.25), 100.0, 0.25
+    K, h = np.array([70.0, 95.0, 110.0, 140.0]), 0.02
+    call = lambda K: black.price(F, K, tau, s.vol(np.log(K / F)), True)  # noqa: E731
+    density = (call(K + h) - 2 * call(K) + call(K - h)) / h**2
+    k = np.log(K / F)
+    w = s.total_variance(k)
+    d2 = -k / np.sqrt(w) - np.sqrt(w) / 2
+    expected = s.butterfly_g(k) * np.exp(-(d2**2) / 2) / np.sqrt(2 * np.pi * w) / K
+    np.testing.assert_allclose(density, expected, rtol=1e-4)
+
+
+def test_vogt_example_is_flagged_and_repaired():
+    vogt = SVISlice(-0.0410, 0.1331, 0.3060, 0.3586, 0.4153)
+    k = np.linspace(-1.5, 1.5, 31)
+    assert vogt.min_g(k) < 0
+    assert SVISlice.fit(k, vogt.vol(k), 1.0, no_butterfly=False).min_g(k) < 0
+    fixed = SVISlice.fit(k, vogt.vol(k), 1.0)
+    assert fixed.min_g(k) >= 0
+    assert np.abs(fixed.vol(k) - vogt.vol(k)).max() < 0.02
+
+
+def test_flat_smile_gives_flat_fits():
+    k = np.linspace(-0.5, 0.5, 11)
+    np.testing.assert_allclose(SVISlice.fit(k, np.full(11, 0.6), 0.1).vol(k), 0.6, atol=1e-3)
+    tau = np.repeat([0.1, 0.5], 11)
+    s = SSVISurface.fit(np.tile(k, 2), np.full(22, 0.6), tau)
+    np.testing.assert_allclose(s.vol(np.tile(k, 2), tau), 0.6, atol=5e-3)
+
+
+def test_ssvi_has_no_static_arbitrage_even_on_crossing_input():
+    k = np.tile(np.linspace(-0.6, 0.6, 13), 3)
+    tau = np.repeat([0.05, 0.10, 0.50], 13)
+    level = np.repeat([0.9, 0.5, 0.45], 13)  # the second expiry has less total variance than the first
+    s = SSVISurface.fit(k, level + 0.5 * k**2 - 0.1 * k, tau)
+    assert s.eta * (1 + abs(s.rho)) <= 2 + 1e-9
+    grid = np.linspace(-3, 3, 601)
+    w = np.array([s.total_variance(grid, t) for t in np.linspace(0.01, 0.8, 60)])
+    assert np.diff(w, axis=0).min() >= -1e-12
+    for theta in s.thetas:  # an SSVI slice is an SVI slice, so the same butterfly check applies
+        phi = s.eta / (theta**s.gamma * (1 + theta) ** (1 - s.gamma))
+        root = np.sqrt(1 - s.rho**2)
+        svi = SVISlice(theta / 2 * (1 - s.rho**2), theta * phi / 2, s.rho, -s.rho / phi, root / phi)
+        ssvi_w = surface._ssvi_w(grid, theta, s.rho, s.eta, s.gamma)
+        np.testing.assert_allclose(svi.total_variance(grid), ssvi_w)
+        assert svi.butterfly_g(grid).min() >= -1e-9
+
+
+@pytest.mark.parametrize("mode", ["interpolation", "extrapolation"])
+def test_heldout_quotes_do_not_influence_predictions(mode):
+    q = make_quotes(skewed, {30: 30100.0, 90: 30400.0})
+    held = surface.choose_heldout(surface.otm_vols(q, surface.implied_forwards(q)), mode)
+    assert len(held)
+    if mode == "interpolation":  # make sure an at-the-money strike, which drives the forward, is hidden too
+        held = pd.concat([held, held.iloc[:2].assign(strike=30000.0)]).drop_duplicates()
+    before = surface.predict_heldout(q, held)
+    mutated = q.copy()
+    hidden = q.set_index(["expiry", "strike"]).index.isin(held.set_index(["expiry", "strike"]).index)
+    mutated.loc[hidden, ["bid", "ask", "mid"]] *= 1.10
+    after = surface.predict_heldout(mutated, held)
+    both = before.merge(after, on=["expiry", "strike"])
+    assert len(both) >= 4
+    for name in surface.METHODS:
+        np.testing.assert_array_equal(both[f"{name}_x"], both[f"{name}_y"])
+    assert (both["iv_x"] != both["iv_y"]).all()  # the targets did move
+
+
+def test_interpolation_never_hides_the_outermost_strikes():
+    q = make_quotes(skewed, {30: 30100.0})
+    v = surface.otm_vols(q, surface.implied_forwards(q))
+    held = surface.choose_heldout(v, "interpolation")["strike"]
+    assert v["strike"].min() < held.min() and held.max() < v["strike"].max()
+    assert list(held) == list(surface.choose_heldout(v, "interpolation")["strike"])  # fixed seed
+
+
+@pytest.mark.data
+@pytest.mark.skipif(not have_data(), reason="dataset not downloaded")
+def test_svi_beats_flat_vol_on_real_heldout_strikes():
+    q = load_options()
+    q = q[(q["ts"].dt.hour == 12) & q["ts"].between("2023-07-01", "2023-07-21")]
+    result, _ = surface.heldout_test(q)
+    m = result["methods"]
+    assert m["flat_expiry"]["svi_rmse_minus_this_ci95"][1] < 0
+    assert m["flat_snapshot"]["svi_rmse_minus_this_ci95"][1] < 0

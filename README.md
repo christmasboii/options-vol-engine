@@ -1,0 +1,111 @@
+# Options pricing and volatility engine
+
+Prices options three ways, fits a volatility surface to real Bitcoin option quotes, forecasts volatility, and
+tests how well delta hedging works once trading costs are included. Written in Python with NumPy and SciPy; the
+models are implemented here, not imported.
+
+| Question | Result |
+|---|---|
+| Are the prices right? | Matches 12 textbook values as printed; put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
+| Does the surface predict strikes it never saw? | Error of **1.2 vol points**, against 7.4 for a flat volatility per expiry (10,490 hidden quotes, 147 days) |
+| Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026 |
+| What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for no significant gain |
+
+## Volatility changes with strike
+
+Black-Scholes assumes one volatility for every strike. Real quotes disagree: options far from the current price
+trade at higher implied volatility, most strongly when expiry is near.
+
+![Fitted smiles](figures/smile.png)
+
+The engine fits this shape with **SVI**, five parameters per expiry, penalised so that it never implies a negative
+probability (butterfly arbitrage). The free fit had that problem in 11.3% of slices, the penalised one in 0.4%.
+**SSVI** is the alternative: one surface for all expiries, which also rules out calendar arbitrage.
+
+**The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones.
+
+![Held-out strikes](figures/heldout.png)
+
+- Between quoted strikes, a cubic spline is about as good as SVI: the 95% interval for the difference includes zero.
+- Beyond the quoted range SVI is clearly better, 3.3 vol points against 9.8 for the spline.
+- Yesterday's SVI smile predicts today's quotes with an error of 2.7 vol points, against 10.4 for yesterday's flat volatility.
+
+## Forecasting volatility
+
+Every model is run forward from January 2021 to November 2026 using only past data, and refitted monthly.
+
+![Volatility forecast](figures/forecast.png)
+
+| Model | Next day: QLIKE | Next day: RMSE, vol points | Next 7 days: QLIKE | Next 7 days: RMSE |
+|---|---|---|---|---|
+| Yesterday's value | 0.81 | 28.2 | 1.07 | 25.6 |
+| GARCH(1,1) | 0.51 | 28.8 | 0.28 | 22.7 |
+| 7-day mean | 0.48 | 25.4 | 0.29 | 20.0 |
+| EWMA | 0.45 | 24.9 | 0.22 | 18.9 |
+| **HAR** | **0.41** | **24.4** | **0.20** | **18.7** |
+
+HAR regresses tomorrow's volatility on the last day, week and month. QLIKE is the standard loss for variance
+forecasts; it punishes under-forecasting hard, which is why it separates the models more than RMSE does. At seven
+days HAR's lead over the much simpler EWMA is not statistically significant (p = 0.12). GARCH runs about 14 vol
+points too high.
+
+## Hedging with trading costs
+
+Sell an option at mid, hold spot Bitcoin against its delta, and settle at expiry: 993 positions, May to October 2023.
+
+![Hedging](figures/hedging.png)
+
+| Hedge | P&L std, % of spot | Variance removed (95% interval) | Cost at 5 bps, % of spot |
+|---|---|---|---|
+| None | 3.93 | | |
+| Every 24 hours | 1.21 | 91% (84 to 94) | 0.08 |
+| Every 8 hours | 0.82 | 96% (89 to 98) | 0.11 |
+| Every 4 hours | 0.68 | 97% (92 to 98) | 0.14 |
+| Every hour | 0.63 | 97% (93 to 99) | 0.23 |
+| When delta moves 0.05 | 0.69 | 97% (92 to 98) | 0.12 |
+
+Standard deviations and variance removed are before costs. On simulated prices with known volatility, the same code reproduces the
+theoretical error to about 1% at 256 hedges. On real quotes the at-the-money error at hourly hedging is about five times what
+discrete hedging alone would cause, so most of the remaining risk comes from volatility changing and prices jumping.
+
+**This is not a trading result.** After costs of 5 bps, average P&L cannot be told apart from zero, and the 993
+positions share only 21 expiry dates.
+
+## Run it
+
+```bash
+pip install -e ".[dev]"
+pytest -q -n 4                       # no download needed; data tests skip themselves
+
+optvol price --help                  # Black-Scholes, binomial tree or Monte Carlo, with Greeks
+optvol iv --help                     # implied volatility from a price
+
+optvol download                      # about 60 MB from Binance's public archive, checksums verified
+optvol run all                       # rewrites results/, about 90 seconds on 4 cores
+optvol figures                       # redraws figures/ from results/
+```
+
+| File | What it does |
+|---|---|
+| `black.py` | Black-Scholes and Black-76 prices, Greeks, implied volatility |
+| `tree.py`, `mc.py` | Binomial tree (American exercise); Monte Carlo with antithetic paths and control variates |
+| `surface.py` | Implied forwards, SVI, SSVI, hidden-strike test, arbitrage checks |
+| `forecast.py` | Realised variance, EWMA, GARCH, HAR, walk-forward test |
+| `hedging.py` | Hedging simulation and the test on real quotes |
+| `data.py` | Download, checksum and cleaning |
+
+## Limits
+
+- **One market, five months of options.** Quotes run from 18 May to 23 October 2023, with 8 to 18 September missing.
+- **Missing hours in the hedging test.** 13.6% of hedge hours reuse the last known implied volatility.
+- **Settlement is approximate.** The 08:00 UTC spot price stands in for the exchange's settlement index.
+- **Ignored in hedging P&L:** interest on the hedge, margin and the exchange's option fees.
+- **One filter saw all the data.** The limit on how wide a quote may be when estimating the forward was set on the whole sample; the
+  other surface settings used only data before July 2023 or were fixed in advance.
+
+## Data and licence
+
+Market data comes from [Binance Vision](https://data.binance.vision/) under its
+[dataset terms](https://data.binance.vision/Binance_Vision-Terms_of_Use.pdf) (CC BY-NC-SA 4.0, non-commercial). No
+raw data is in this repository. The code is MIT licensed; `results/` and `figures/` are CC BY-NC-SA 4.0. This is a
+student project with no connection to Binance, and nothing here is financial advice.

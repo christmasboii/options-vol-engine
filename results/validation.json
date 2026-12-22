@@ -1,0 +1,152 @@
+{
+  "published_values": {
+    "table": [
+      {
+        "source": "Hull, BSM, call",
+        "ours": 4.759422392871529,
+        "published": 4.76,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, BSM, put",
+        "ours": 0.8085993729000892,
+        "published": 0.81,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, index call with dividend yield",
+        "ours": 51.83295679649086,
+        "published": 51.83,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, Black-76 put",
+        "ours": 1.1166414565589438,
+        "published": 1.12,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Haug, Merton put with dividend yield",
+        "ours": 2.4647876467558194,
+        "published": 2.4648,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Haug, Black-76 call",
+        "ours": 1.701050725236268,
+        "published": 1.7011,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, American put, 500 steps",
+        "ours": 4.283021276450295,
+        "published": 4.283,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, greeks example, delta",
+        "ours": 0.5216016339715761,
+        "published": 0.522,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, greeks example, gamma",
+        "ours": 0.06554537725247865,
+        "published": 0.066,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, greeks example, vega",
+        "ours": 12.105242754243843,
+        "published": 12.1,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, greeks example, theta",
+        "ours": -4.305389964546105,
+        "published": -4.31,
+        "matches_as_printed": true
+      },
+      {
+        "source": "Hull, greeks example, rho",
+        "ours": 8.906574098800947,
+        "published": 8.91,
+        "matches_as_printed": true
+      }
+    ],
+    "all_match_as_printed": true,
+    "longstaff_schwartz_puts_50_exercise_dates_a_year": {
+      "n": 20,
+      "max_abs_error": 0.005339104880603074,
+      "median_abs_error": 0.0004046077570150075
+    }
+  },
+  "put_call_parity": {
+    "n": 100000,
+    "max_abs_error_relative_to_price_scale": 4.374995238111373e-16
+  },
+  "greeks_max_relative_error": {
+    "delta": 8.035874865683588e-08,
+    "gamma": 3.692805607338997e-08,
+    "vega": 1.6890462319845715e-08,
+    "theta": 3.095296925833292e-08,
+    "rho": 2.4197043719188947e-10
+  },
+  "implied_vol_round_trip": {
+    "n": 100000,
+    "max_abs_vol_error_otm": 1.8701706849810762e-13,
+    "max_abs_vol_error_itm": 6.682546451974858e-05,
+    "max_reprice_error_relative_to_price_scale": 3.6732404704117807e-16,
+    "n_nan_otm": 0,
+    "n_nan_itm_time_value_lost_to_rounding": 0,
+    "quotes_per_second": 860000.0
+  },
+  "tree_convergence": {
+    "steps": [
+      50,
+      100,
+      200,
+      400,
+      800,
+      1600
+    ],
+    "max_abs_error": [
+      0.05769846086569963,
+      0.028886723721724294,
+      0.01445256740788281,
+      0.007228564001882987,
+      0.003929956380488875,
+      0.0018075662515943947
+    ],
+    "observed_order": 0.9890020279679401
+  },
+  "monte_carlo": {
+    "n_seeds": 300,
+    "coverage_95": {
+      "european": {
+        "true_price": 11.976881462184044,
+        "coverage": 0.9566666666666667,
+        "mean_z": 0.07333039515325893,
+        "std_z": 1.0188681560859953
+      },
+      "asian_2_fixings": {
+        "true_price": 8.852891464243175,
+        "coverage": 0.9466666666666667,
+        "mean_z": -0.07037714758180648,
+        "std_z": 0.9932838563552139
+      }
+    },
+    "variance_reduction_vs_plain": {
+      "european": {
+        "antithetic": 1.476067605051482,
+        "control": 5.5279839363268914,
+        "both": 27.28123735582499
+      },
+      "asian_12_fixings": {
+        "antithetic": 1.467570871306587,
+        "control": 475.8911626677536,
+        "both": 501.8657845229058
+      }
+    }
+  }
+}
