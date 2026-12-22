@@ -16,3 +16,6 @@ Read this before starting work. `DESIGN.md` has the module contracts.
 - **American puts looked 0.009 off the Longstaff-Schwartz table** until the tree was given the same 50 exercise dates a year. Match the contract before blaming the code.
 - **A Newton step landing exactly on the bracket edge was rejected**, so converged implied vols fell back to slow bisection. The bracket test is inclusive.
 - **A synthetic hedging test silently dropped its last expiry**, which had no snapshot at settlement. Assert the number of positions, not only the P&L.
+- **The first look-ahead test cut the data mid-month, so it missed leaks at the monthly refit.** Cut on the refit day itself.
+- **Nine of 20 deliberately planted bugs passed the first test suite** (dropped costs, an hour's time shift, a weakened baseline). Check that tests fail when the code is broken, not only that they pass.
+- **The first README left out a result that went against HAR** (implied vol and EWMA beat it on the option sample). Report every comparison that is in `results/`.

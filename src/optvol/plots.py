@@ -108,7 +108,7 @@ def hedging_figure(hedging: dict, path: Path) -> None:
         label = "when delta moves 0.05" if band else f"every {rule}"
         right.annotate(label, (p["mean_cost"], p["std"]), offset, textcoords="offset points")
     right.set(title="Real quotes: smaller error costs more", xlabel="Trading cost at 5 bps, % of spot",
-              ylabel="Hedged P&L, % of spot (std)", ylim=(0, 1.4), xlim=(0.05, 0.26))
+              ylabel="P&L after costs, % of spot (std)", ylim=(0, 1.4), xlim=(0.05, 0.26))
     _save(fig, path)
 
 

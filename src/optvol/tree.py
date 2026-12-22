@@ -17,6 +17,8 @@ def _backward(S, K, tau, sigma, is_call, r, q, steps, american, exercise_every=1
     """
     if steps < 2:
         raise ValueError("steps must be at least 2")
+    if exercise_every < 1:
+        raise ValueError("exercise_every must be at least 1")
     w = np.where(np.asarray(is_call, dtype=bool), 1.0, -1.0)
     S, K, tau, sigma, r, q, w = np.broadcast_arrays(
         *(np.asarray(x, dtype=float)[..., None] for x in (S, K, tau, sigma, r, q, w))

@@ -18,9 +18,10 @@ def fake_daily(n: int = 900, seed: int = 0) -> pd.DataFrame:
 
 
 @pytest.mark.parametrize("horizon", [1, 7])
-def test_no_model_uses_future_data(horizon):
+@pytest.mark.parametrize("cut", ["2021-03-17", "2021-03-31"])  # the second is a refit day, where leaks show
+def test_no_model_uses_future_data(horizon, cut):
     daily = fake_daily()
-    cut = pd.Timestamp("2021-03-17")
+    cut = pd.Timestamp(cut)
     changed = daily.copy()
     changed.loc[changed.index > cut, ["rv", "ret"]] *= 5
     a, b = (fc.walk_forward(d, horizon, decay=0.9) for d in (daily, changed))
@@ -72,6 +73,14 @@ def test_garch_multi_day_forecast_matches_recursion():
     for _ in range(6):
         path.append(omega + (alpha + beta) * path[-1])
     assert fc.garch_forecast(ret, (omega, alpha, beta), 1e-3, 7)[-1] == pytest.approx(np.mean(path))
+
+
+def test_har_forecasts_the_mean_not_the_median():
+    rng = np.random.default_rng(3)
+    index = pd.date_range(end="2021-06-30", periods=4000)
+    rv = np.exp(rng.standard_normal(4000))  # mean exp(1/2), median 1
+    daily = pd.DataFrame({"rv": rv, "ret": 0.01 * rng.standard_normal(4000), "complete": True}, index=index)
+    assert fc.walk_forward(daily, 1, 0.9)["har"].mean() == pytest.approx(np.exp(0.5), rel=0.08)
 
 
 def test_qlike_is_minimised_at_the_true_variance():

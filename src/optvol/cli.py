@@ -86,6 +86,8 @@ def _price(args) -> None:
         else:
             result = mc.mc_european(*inputs, n_paths=args.paths, seed=args.seed)
             value, greeks = result.price, {"stderr": result.stderr}  # no greeks from Monte Carlo
+    if not math.isfinite(value):
+        raise ValueError("no finite price for these inputs")
     for name, x in {"price": value, **greeks}.items():
         print(f"{name:<7}{x:>16.6f}")
 
@@ -120,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
                 importlib.import_module(f"optvol.{STAGES[stage]}").run(Path("results"))
         else:
             importlib.import_module("optvol.plots").make_all(Path("results"), Path("figures"))
+    except MemoryError:
+        print("optvol: error: not enough memory; use fewer --paths or --steps", file=sys.stderr)
+        return 1
     except (ValueError, OSError) as error:
         # In research runs a ValueError would be a bug, so let its traceback through.
         if isinstance(error, ValueError) and args.command not in ("price", "iv"):

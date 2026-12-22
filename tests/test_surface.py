@@ -146,3 +146,11 @@ def test_svi_beats_flat_vol_on_real_heldout_strikes():
     m = result["methods"]
     assert m["flat_expiry"]["svi_rmse_minus_this_ci95"][1] < 0
     assert m["flat_snapshot"]["svi_rmse_minus_this_ci95"][1] < 0
+
+
+def test_flat_vol_baseline_is_the_best_constant():
+    rng = np.random.default_rng(0)
+    iv, weight = rng.uniform(0.3, 0.9, 12), rng.uniform(1, 100, 12)
+    grid = np.linspace(0.3, 0.9, 6001)
+    losses = [np.sum((weight * (iv - v)) ** 2) for v in grid]
+    assert surface.flat_vol(iv, weight) == pytest.approx(grid[int(np.argmin(losses))], abs=1e-4)

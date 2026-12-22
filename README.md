@@ -7,9 +7,9 @@ models are implemented here, not imported.
 | Question | Result |
 |---|---|
 | Are the prices right? | Matches 12 textbook values as printed; put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
-| Does the surface predict strikes it never saw? | Error of **1.2 vol points**, against 7.4 for a flat volatility per expiry (10,490 hidden quotes, 147 days) |
-| Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026 |
-| What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for no significant gain |
+| Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
+| Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026. Against a simple moving average (EWMA) the gain is only 2% and 10% |
+| What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
 
 ## Volatility changes with strike
 
@@ -18,21 +18,25 @@ trade at higher implied volatility, most strongly when expiry is near.
 
 ![Fitted smiles](figures/smile.png)
 
-The engine fits this shape with **SVI**, five parameters per expiry, penalised so that it never implies a negative
-probability (butterfly arbitrage). The free fit had that problem in 11.3% of slices, the penalised one in 0.4%.
-**SSVI** is the alternative: one surface for all expiries, which also rules out calendar arbitrage.
+The engine fits this shape with **SVI**, five parameters per expiry, with a penalty on negative
+implied probabilities (butterfly arbitrage). The free fit had that problem in 11.3% of slices, the penalised one in 0.4%.
+Because SVI fits each expiry separately, neighbouring expiries can still contradict each other (calendar arbitrage):
+in 0.2% of pairs within the quoted strikes, but 24% far outside them. **SSVI** fits all expiries with one surface and
+rules both out, at the price of a looser fit.
 
 **The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones.
 
 ![Held-out strikes](figures/heldout.png)
 
 - Between quoted strikes, a cubic spline is about as good as SVI: the 95% interval for the difference includes zero.
-- Beyond the quoted range SVI is clearly better, 3.3 vol points against 9.8 for the spline.
+- Beyond the quoted range SVI is clearly better, 3.3 vol points against 9.8 for the spline. Measured in USDT, though, SSVI has the
+  lower RMSE there (44 against 69).
 - Yesterday's SVI smile predicts today's quotes with an error of 2.7 vol points, against 10.4 for yesterday's flat volatility.
 
 ## Forecasting volatility
 
-Every model is run forward from January 2021 to November 2026 using only past data, and refitted monthly.
+Every model is run forward from January 2021 to November 2026 using only past data. GARCH and HAR are refitted
+monthly; the EWMA decay is fixed on data before 2021.
 
 ![Volatility forecast](figures/forecast.png)
 
@@ -47,7 +51,11 @@ Every model is run forward from January 2021 to November 2026 using only past da
 HAR regresses tomorrow's volatility on the last day, week and month. QLIKE is the standard loss for variance
 forecasts; it punishes under-forecasting hard, which is why it separates the models more than RMSE does. At seven
 days HAR's lead over the much simpler EWMA is not statistically significant (p = 0.12). GARCH runs about 14 vol
-points too high.
+points too high, and HAR 6 to 7.
+
+**Option prices may know more.** On the 141 days that also have option quotes, the market's implied volatility gave the best
+seven-day forecast (QLIKE 0.23), then EWMA (0.25), then HAR (0.30). That is only about 20 separate weeks, so it is a hint,
+not a finding.
 
 ## Hedging with trading costs
 
@@ -64,7 +72,7 @@ Sell an option at mid, hold spot Bitcoin against its delta, and settle at expiry
 | Every hour | 0.63 | 97% (93 to 99) | 0.23 |
 | When delta moves 0.05 | 0.69 | 97% (92 to 98) | 0.12 |
 
-Standard deviations and variance removed are before costs. On simulated prices with known volatility, the same code reproduces the
+Standard deviations and variance removed are before costs; the chart shows them after 5 bps. On simulated prices with known volatility, the same code reproduces the
 theoretical error to about 1% at 256 hedges. On real quotes the at-the-money error at hourly hedging is about five times what
 discrete hedging alone would cause, so most of the remaining risk comes from volatility changing and prices jumping.
 
@@ -96,7 +104,8 @@ optvol figures                       # redraws figures/ from results/
 
 ## Limits
 
-- **One market, five months of options.** Quotes run from 18 May to 23 October 2023, with 8 to 18 September missing.
+- **One market, five months of options.** Quotes run from 18 May to 23 October 2023, with nothing between 7 and 19 September or on
+  25 September. With only 21 expiry dates, small differences between hedging rules cannot be detected.
 - **Missing hours in the hedging test.** 13.6% of hedge hours reuse the last known implied volatility.
 - **Settlement is approximate.** The 08:00 UTC spot price stands in for the exchange's settlement index.
 - **Ignored in hedging P&L:** interest on the hedge, margin and the exchange's option fees.

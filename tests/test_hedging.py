@@ -85,6 +85,28 @@ def test_unhedged_pnl_is_premium_minus_payoff(book, market):
     np.testing.assert_allclose(gross, 100 * (p["mid"] - payoff) / market[1].reindex(p["ts"]).to_numpy())
 
 
+def test_summary_by_hand():
+    """Two positions with P&L 3 and -1 before costs and turnover 100% and 300% of spot."""
+    positions = pd.DataFrame({"mid": [2.0, 4.0], "bid": [1.0, 3.0], "spot": [100.0, 100.0],
+                              "expiry": pd.to_datetime(["2024-01-05", "2024-01-12"])})
+    result = {"gross": pd.DataFrame({"unhedged": [8.0, -8.0], "rule": [3.0, -1.0]}),
+              "turnover": pd.DataFrame({"unhedged": [0.0, 0.0], "rule": [100.0, 300.0]})}
+    grid = hd.summarise(positions, result, [0, 100])["rule"]
+    free, paid = grid["0bps"], grid["100bps"]  # 100 bps turns the P&L into 2 and -4
+    assert (free["mean"], free["std"], free["mean_cost"]) == pytest.approx((1.0, 2.0, 0.0))
+    assert (paid["mean"], paid["std"], paid["mean_cost"]) == pytest.approx((-1.0, 3.0, 2.0))
+    assert free["variance_reduction_pct"] == pytest.approx(100 * (1 - 4 / 64))
+    assert free["mean_if_sold_at_bid"] == pytest.approx(0.0)
+
+
+def test_hedge_ratio_offsets_a_move_in_spot(book):
+    """The option is priced on the forward, but the hedge is spot: check against repricing after a move."""
+    ratio, p, up = hd.hedge_ratio(book)[:, 0], book.positions, 1.0001
+    args = (p["strike"], book.tau[:, 0], book.smile_vol[:, 0], p["is_call"])
+    change = price(book.forward[:, 0] * up, *args) - price(book.forward[:, 0] / up, *args)
+    np.testing.assert_allclose(ratio, change / (book.spot[:, 0] * (up - 1 / up)), rtol=1e-6)
+
+
 def test_backtest_does_not_look_ahead(book, market):
     options, close = market
     cut = pd.Timestamp("2024-01-09 15:00")

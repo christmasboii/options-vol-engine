@@ -74,3 +74,10 @@ def test_missing_dataset_is_a_message_not_a_traceback(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "optvol.surface", SimpleNamespace(run=run))
     assert main(["run", "surface"]) == 1
     assert "optvol download" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("model", ["bs", "tree", "mc"])
+def test_overflowing_inputs_are_an_error_not_a_price(model, capsys):
+    args = "price --spot 100 --strike 100 --days 365 --vol 0.5 --type call --rate 1e5 --model".split()
+    assert main([*args, model]) == 1
+    assert "price  " not in capsys.readouterr().out

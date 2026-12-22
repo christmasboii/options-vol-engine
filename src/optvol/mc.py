@@ -40,6 +40,8 @@ def _normals(seed, n_paths, n_steps, antithetic):
 
 def _estimate(payoff, control, control_mean, antithetic, use_control) -> MCResult:
     n_paths = payoff.size
+    if not (np.isfinite(payoff).all() and np.isfinite(control).all() and np.isfinite(control_mean)):
+        raise ValueError("inputs too extreme: simulated prices overflow")
     if antithetic:
         payoff, control = (x.reshape(2, -1).mean(axis=0) for x in (payoff, control))
     fitted = 1  # parameters estimated from the sample: the mean, and beta if there is a control
