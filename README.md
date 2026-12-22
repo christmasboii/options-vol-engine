@@ -6,7 +6,7 @@ models are implemented here, not imported.
 
 | Question | Result |
 |---|---|
-| Are the prices right? | Matches 12 textbook values as printed; put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
+| Are the prices right? | Matches 12 textbook values (Hull, Haug; seven re-checked against a second source); put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
 | Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
 | Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026. Against a simple moving average (EWMA) the gain is only 2% and 10% |
 | What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
