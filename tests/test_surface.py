@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -110,9 +112,14 @@ def test_ssvi_has_no_static_arbitrage_even_on_crossing_input():
         assert svi.butterfly_g(grid).min() >= -1e-9
 
 
+def crossing(k, tau):
+    return (1.0 if tau < 0.1 else 0.5) + 0.3 * k**2 - 0.1 * k  # total variance falls with expiry
+
+
+@pytest.mark.parametrize("smile", [skewed, crossing])
 @pytest.mark.parametrize("mode", ["interpolation", "extrapolation"])
-def test_heldout_quotes_do_not_influence_predictions(mode):
-    q = make_quotes(skewed, {30: 30100.0, 90: 30400.0})
+def test_heldout_quotes_do_not_influence_predictions(mode, smile):
+    q = make_quotes(smile, {30: 30100.0, 90: 30400.0})
     held = surface.choose_heldout(surface.otm_vols(q, surface.implied_forwards(q)), mode)
     assert len(held)
     if mode == "interpolation":  # make sure an at-the-money strike, which drives the forward, is hidden too
@@ -127,6 +134,8 @@ def test_heldout_quotes_do_not_influence_predictions(mode):
     for name in surface.METHODS:
         np.testing.assert_array_equal(both[f"{name}_x"], both[f"{name}_y"])
     assert (both["iv_x"] != both["iv_y"]).all()  # the targets did move
+    if smile is crossing:
+        assert (both["svi_joint_x"] != both["svi_x"]).all()  # the repair was really exercised
 
 
 def test_interpolation_never_hides_the_outermost_strikes():
@@ -189,6 +198,162 @@ def test_calendar_check_flags_falling_total_variance():
     ssvi = SSVISurface.fit(np.tile(k, 2), np.repeat([0.9, 0.4], 9), np.repeat([0.1, 0.2], 9))
     d = surface.arbitrage_diagnostics([{"slices": slices, "ssvi": ssvi}])
     assert (d["calendar_share_svi_quoted_strikes"], d["calendar_share_ssvi_wide"]) == (1.0, 0.0)
+
+
+K = np.linspace(-0.5, 0.5, 11)
+CLEAN = [SVISlice(0.01, 0.05, -0.2, 0.0, 0.15, 0.1), SVISlice(0.03, 0.08, -0.2, 0.0, 0.2, 0.2),
+         SVISlice(0.06, 0.12, -0.2, 0.0, 0.25, 0.4)]
+
+
+def quotes_of(slices):
+    return [(K, s.vol(K), s.tau, np.ones_like(K)) for s in slices]
+
+
+def ssvi_of(slices):
+    return SSVISurface.fit(np.tile(K, len(slices)), np.concatenate([s.vol(K) for s in slices]),
+                           np.repeat([s.tau for s in slices], len(K)))
+
+
+def smallest_gap(near, far):
+    """Smallest w_far / w_near - 1 over ALL k. Squaring twice turns w_far = w_near into a quartic, so the
+    sign can only change at its four roots; one point is tested at, between and beyond them."""
+    line = np.array([far.b * far.rho - near.b * near.rho,
+                     far.a - far.b * far.rho * far.m - near.a + near.b * near.rho * near.m])
+    root2 = [s.b**2 * np.array([1, -2 * s.m, s.m**2 + s.sigma**2]) for s in (near, far)]
+    rest = np.polysub(root2[0] - root2[1], np.polymul(line, line))
+    quartic = np.polysub(np.polymul(rest, rest), 4 * np.polymul(np.polymul(line, line), root2[1]))
+    roots = np.sort(np.roots(quartic).real)
+    k = np.r_[-1e4, roots[0] - 1, roots, (roots[1:] + roots[:-1]) / 2, roots[-1] + 1, 1e4]
+    return (far.total_variance(k) / near.total_variance(k)).min() - 1
+
+
+def test_smallest_gap_finds_a_narrow_crossing():
+    near, far = SVISlice(0.04, 0.1, 0.0, 0.0, 0.1), SVISlice(0.0498, 0.1, 0.0, 0.0, 1e-3)
+    gap = lambda k: far.total_variance(k) / near.total_variance(k) - 1  # noqa: E731
+    assert gap(1.0) > 0 > gap(0.0)
+    assert smallest_gap(near, far) == pytest.approx(gap(0.0), rel=0.02)
+    assert smallest_gap(CLEAN[0], CLEAN[1]) > 0
+
+
+def test_clean_slices_are_returned_untouched():
+    out, fell_back = surface.repair(CLEAN, quotes_of(CLEAN), ssvi_of(CLEAN))
+    assert not fell_back and all(a is b for a, b in zip(out, CLEAN))
+
+
+@pytest.mark.parametrize("case", ["at the money", "wing only", "butterfly", "three in a row"])
+def test_repair_removes_arbitrage_and_leaves_the_rest_alone(case):
+    far = SVISlice(0.4, 0.6, -0.2, 0.0, 0.4, 1.0)
+    slices = {
+        "at the money": [CLEAN[0], SVISlice(0.004, 0.06, -0.2, 0.0, 0.17, 0.15), far],
+        "wing only": [CLEAN[0], SVISlice(0.03, 0.045, -0.2, 0.0, 0.2, 0.2), far],
+        "butterfly": [SVISlice(-0.0410, 0.1331, 0.3060, 0.3586, 0.4153, 0.2), far],
+        "three in a row": [CLEAN[1], CLEAN[0], SVISlice(0.02, 0.07, -0.2, 0.0, 0.2, 0.3), far],
+    }[case]
+    butterfly, calendar = surface.violations(slices)
+    assert butterfly.any() == (case == "butterfly") and calendar.any() == (case != "butterfly")
+    if case == "wing only":  # the quotes and everything near them look fine
+        k = np.linspace(-1.5, 1.5, 601)
+        assert (slices[1].total_variance(k) > slices[0].total_variance(k)).all()
+    out, fell_back = surface.repair(slices, quotes_of(slices), ssvi_of(slices))
+    assert not fell_back
+    fine = np.linspace(-6, 6, 60_001)
+    for s in out:
+        assert s.butterfly_g(fine).min() >= -1e-9
+    for near, later in zip(out, out[1:]):
+        assert smallest_gap(near, later) >= -1e-9
+        assert later.b * (1 - later.rho) >= near.b * (1 - near.rho)
+        assert later.b * (1 + later.rho) >= near.b * (1 + near.rho)
+    assert out[-1] is slices[-1]  # never in conflict, so not refitted
+    if case == "wing only":
+        assert max(np.abs(a.vol(K) - b.vol(K)).max() for a, b in zip(out, slices)) < 0.01
+
+
+def test_repair_falls_back_to_ssvi(monkeypatch):
+    slices = [CLEAN[1], CLEAN[0]]
+    slices = [replace(s, tau=t) for s, t in zip(slices, (0.1, 0.2))]
+    ssvi = ssvi_of(slices)
+    monkeypatch.setattr(surface, "PENALTIES", ())  # no refit allowed
+    out, fell_back = surface.repair(slices, quotes_of(slices), ssvi)
+    assert fell_back
+    for s in out:
+        np.testing.assert_allclose(s.vol(K), ssvi.vol(K, s.tau))
+    assert not any(v.any() for v in surface.violations(out, surface.AUDIT_GRID))
+
+
+def test_repair_respects_quote_weights():
+    """A bad quote with almost no weight changes the repair no more than leaving it out."""
+    slices = [CLEAN[0], SVISlice(0.004, 0.06, -0.2, 0.0, 0.17, 0.15)]
+    good = quotes_of(slices)
+    iv, weight = good[0][1].copy(), np.full_like(K, 50.0)
+    iv[3], weight[3] = iv[3] + 0.3, 1e-4
+    kept = np.arange(len(K)) != 3
+    without = (K[kept], iv[kept], slices[0].tau, weight[kept])
+    want, _ = surface.repair(slices, [without, good[1]], ssvi_of(slices))
+    got, _ = surface.repair(slices, [(K, iv, slices[0].tau, weight), good[1]], ssvi_of(slices))
+    for a, b in zip(got, want):
+        np.testing.assert_allclose(a.vol(K), b.vol(K), atol=1e-4)
+
+
+def test_repair_is_wired_into_both_reports(monkeypatch):
+    """It starts from the penalised fits, and its slices and fallback flag are the ones passed on."""
+    vogt = SVISlice(-0.0410, 0.1331, 0.3060, 0.3586, 0.4153)
+    q = make_quotes(lambda k, tau: vogt.vol(k) * 2, {90: 30_000.0, 180: 30_000.0},
+                    np.arange(12000, 90001, 3000.0))
+    vols = surface.otm_vols(q, surface.implied_forwards(q))
+    given = []
+
+    def fake(slices, quotes, ssvi):
+        given[:] = slices
+        return CLEAN[:2], True
+
+    monkeypatch.setattr(surface, "repair", fake)
+    f = surface._fit_snapshot(vols)
+    fitted = list(f["slices"].values())
+    assert given == [s["clean"] for s in fitted] != [s["free"] for s in fitted]
+    assert [s["joint"] for s in fitted] == CLEAN[:2] and f["joint_fell_back"]
+    p = surface.predict_heldout(q, surface.choose_heldout(vols, "extrapolation"))
+    assert p["joint_fell_back"].all()
+    np.testing.assert_array_equal(p["svi_joint"][:2], CLEAN[0].vol(p["k"][:2].to_numpy()))
+
+
+def test_joint_diagnostics_count_every_method():
+    """One snapshot whose second pair crosses and whose third slice has a butterfly; one clean snapshot."""
+    crossing = SVISlice(0.02, 0.01, 0.0, 0.0, 0.1, 0.2)
+    vogt = SVISlice(-0.0410, 0.1331, 0.3060, 0.3586, 0.4153, 0.4)
+    plain, joint = [CLEAN[0], crossing, vogt], [CLEAN[0], replace(crossing, a=0.03), CLEAN[2]]
+
+    def snapshot(plain, joint, fell_back):
+        return {"slices": {s.tau: {"clean": s, "joint": j, "k": K} for s, j in zip(plain, joint)},
+                "ssvi": ssvi_of(CLEAN), "joint_fell_back": fell_back}
+
+    d = surface.joint_diagnostics([snapshot(plain, joint, True), snapshot(CLEAN, CLEAN, False)])
+    assert d["butterfly_share_svi"] == 1 / 6
+    assert d["butterfly_share_svi_joint"] == d["butterfly_share_ssvi"] == d["calendar_share_ssvi"] == 0
+    assert d["calendar_share_svi"] == 2 / 4  # crossing below CLEAN[0] in the wings, vogt below crossing
+    assert d["calendar_share_svi_joint"] == 1 / 4
+    assert (d["snapshots"], d["fallback_snapshots"], d["share_of_slices_changed"]) == (2, 1, 2 / 6)
+    rms = [np.sqrt(np.mean((j.vol(K) - p.vol(K)) ** 2)) for p, j in zip(plain, joint)]
+    assert d["mean_vol_change_points"] == pytest.approx(100 * sum(rms) / 6)
+
+
+def test_heldout_summary_of_the_repair(monkeypatch):
+    """rmse_minus_svi is svi_joint minus svi, and fallbacks are counted once per snapshot."""
+    q = make_quotes(skewed, {30: 30100.0, 90: 30400.0})
+    q = pd.concat([q.assign(**{c: q[c] + pd.Timedelta(days=d) for c in surface.KEYS}) for d in (0, 1, 2)])
+    real = surface.predict_heldout
+
+    def worse_joint(quotes, held):
+        p = real(quotes, held)
+        day = p["ts"].dt.day.iloc[0]
+        return p.assign(svi=p["iv"] + 0.01, svi_joint=p["iv"] + 0.01 * (1 + day), joint_fell_back=day < 3)
+
+    monkeypatch.setattr(surface, "predict_heldout", worse_joint)
+    summary, _ = surface.heldout_test(q)
+    m = summary["methods"]["svi_joint"]
+    assert summary["svi_joint_fallback_snapshots"] == 2  # days 1 and 2 of 1, 2, 3
+    assert m["rmse_minus_svi"] == pytest.approx(np.sqrt((4 + 9 + 16) / 3) - 1)
+    assert m["rmse_minus_svi_ci95"] == pytest.approx([1, 3], abs=0.01)
+    assert "rmse_minus_svi" not in summary["methods"]["svi"]
 
 
 def test_wide_parity_pairs_are_dropped():

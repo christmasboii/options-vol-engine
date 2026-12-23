@@ -3,7 +3,8 @@
 Notation: k = ln(K / F) is log-moneyness and w = iv^2 * tau is total variance.
 
 N_PAIRS and WEIGHT_FLOOR were checked on data before 2023-07-01 only, and the quote filters were set in
-advance from the 5 USDT tick. MAX_PAIR_SPREAD is the exception: it was set by comparing parity forwards
+advance from the 5 USDT tick. FIT_GRID and PENALTIES were picked on the same early data, to make every repair
+converge quickly. MAX_PAIR_SPREAD is the exception: it was set by comparing parity forwards
 with spot over the whole sample (never by looking at smile errors).
 """
 
@@ -112,11 +113,12 @@ class SVISlice:
     def _from_box(cls, p, tau) -> SVISlice:
         """Parameters in which every constraint is a plain bound: left and right wing slopes
         b(1 - rho), b(1 + rho) in [0, 2] (Lee), and minimum total variance above 0."""
-        w_min, left, right, m, sigma = p
-        b = (left + right) / 2
-        rho = (right - left) / (left + right)
-        a = w_min - sigma * np.sqrt(left * right)
-        return cls(float(a), float(b), float(rho), float(m), float(sigma), tau)
+        return cls(*(float(x) for x in _raw(p)), tau)
+
+    def box(self) -> np.ndarray:
+        """Inverse of _from_box: (w_min, left slope, right slope, m, sigma)."""
+        left, right = self.b * (1 - self.rho), self.b * (1 + self.rho)
+        return np.array([self.a + self.sigma * np.sqrt(left * right), left, right, self.m, self.sigma])
 
     @classmethod
     def fit(cls, k, iv, tau, weight=None, no_butterfly: bool = True) -> SVISlice:
@@ -125,9 +127,7 @@ class SVISlice:
         k, iv = np.asarray(k, dtype=float), np.asarray(iv, dtype=float)
         weight = np.ones_like(k) if weight is None else np.asarray(weight, dtype=float)
         weight = weight / np.sqrt(np.sum(weight**2))  # the objective is then a weighted mean square error
-        width = np.ptp(k)
-        lower = np.array([1e-7, 1e-6, 1e-6, k.min() - width / 2, 0.05 * width])
-        upper = np.array([2 * np.max(iv**2 * tau), 2.0, 2.0, k.max() + width / 2, 3 * width])
+        lower, upper = _svi_bounds(k, iv, tau)
         grid = g_grid(k, 60)
 
         def residuals(p, penalty):
@@ -152,6 +152,20 @@ class SVISlice:
 
     def min_g(self, k_quoted) -> float:
         return float(self.butterfly_g(g_grid(k_quoted, 1000)).min())
+
+
+def _raw(p):
+    """Box parameters (w_min, left slope, right slope, m, sigma) to raw SVI (a, b, rho, m, sigma)."""
+    w_min, left, right, m, sigma = p
+    a = w_min - sigma * np.sqrt(left * right)
+    return a, (left + right) / 2, (right - left) / (left + right), m, sigma
+
+
+def _svi_bounds(k, iv, tau) -> tuple[np.ndarray, np.ndarray]:
+    """Lower and upper bounds of the box parameters for one expiry's quotes."""
+    width = np.ptp(k)
+    return (np.array([1e-7, 1e-6, 1e-6, k.min() - width / 2, 0.05 * width]),
+            np.array([2 * np.max(iv**2 * tau), 2.0, 2.0, k.max() + width / 2, 3 * width]))
 
 
 def g_grid(k, n: int) -> np.ndarray:
@@ -232,15 +246,118 @@ class SSVISurface:
         return cls(taus, theta, float(rho), float(eta), float(gamma))
 
 
+    def svi_slice(self, tau) -> SVISlice:
+        """Every SSVI smile is also an SVI smile; this is the one at expiry tau."""
+        theta, rho = float(self.theta(tau)), self.rho
+        phi = self.eta / (theta**self.gamma * (1 + theta) ** (1 - self.gamma))
+        return SVISlice(theta / 2 * (1 - rho**2), theta * phi / 2, rho, -rho / phi,
+                        float(np.sqrt(1 - rho**2) / phi), tau)
+
+
 def _ssvi_w(k, theta, rho, eta, gamma):
     x = eta / (theta**gamma * (1 + theta) ** (1 - gamma)) * k
     return theta / 2 * (1 + rho * x + np.sqrt((x + rho) ** 2 + 1 - rho**2))
 
 
 # ---------------------------------------------------------------------------------------------------------
+# SVI slices repaired together, so that neighbouring expiries do not cross
+
+FIT_GRID = np.r_[-np.geomspace(20, 3e-3, 130), 0, np.geomspace(3e-3, 20, 130)]  # where crossing is penalised
+CHECK_GRID = np.r_[-np.geomspace(100, 1e-4, 1000), 0, np.geomspace(1e-4, 100, 1000)]  # where it is ruled out
+AUDIT_GRID = np.r_[-np.geomspace(1000, 2, 1000), np.linspace(-2, 2, 20001), np.geomspace(2, 1000, 1000)]
+TOLERANCE = 1e-9  # on g and on log(w_far / w_near)
+MARGIN = 1e-3  # the penalty aims this far inside the arbitrage-free region
+PENALTIES = (0.01, 0.1, 1.0, 10.0, 100.0)
+
+
+def _g_and_log_w(box: np.ndarray, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """g(k) and log w(k) with one row per expiry. Two columns are added to log w: the log wing slopes, whose
+    differences are the limits of log(w_far / w_near) as k goes to minus and plus infinity."""
+    s = SVISlice(*_raw(box.T[:, :, None]))
+    return s.butterfly_g(k), np.c_[np.log(s.total_variance(k)), np.log(box[:, 1:3])]
+
+
+def violations(slices: list[SVISlice], k: np.ndarray = CHECK_GRID) -> tuple[np.ndarray, np.ndarray]:
+    """Which slices have g < 0, and which neighbouring pairs (in order of expiry) have the later total
+    variance below the earlier one, at any point of k or in the limit of either wing."""
+    g, log_w = _g_and_log_w(np.array([s.box() for s in slices]), k)
+    return ~(g.min(axis=1) >= -TOLERANCE), ~(np.diff(log_w, axis=0).min(axis=1) >= -TOLERANCE)
+
+
+def repair(slices: list[SVISlice], quotes: list[tuple], ssvi: SSVISurface) -> tuple[list[SVISlice], bool]:
+    """Remove butterfly and calendar arbitrage from one snapshot's slices, ordered by expiry.
+
+    Only slices in a violation are refitted, together, to their own quotes (k, iv, tau, weight per expiry)
+    plus a penalty on g < 0 and on w_far < w_near. The penalty rises until ``violations`` finds nothing;
+    slices that a refit starts to cross join in. If it never passes, every slice comes from SSVI, which is
+    arbitrage-free by construction. Returns (slices, whether it fell back).
+    """
+    box, taus = np.array([s.box() for s in slices]), [s.tau for s in slices]
+    n, each = len(slices), np.arange(len(slices))
+    which = np.repeat(each, [len(q[0]) for q in quotes])
+    k, iv = (np.concatenate([q[i] for q in quotes]) for i in (0, 1))
+    weight = np.concatenate([q[3] / np.sqrt(np.sum(q[3] ** 2)) for q in quotes])
+    tau = np.array(taus)[which]
+    bounds = np.array([_svi_bounds(*q[:3]) for q in quotes])
+    refit = np.zeros(n, dtype=bool)
+
+    def parts(box):
+        fitted = SVISlice(*_raw(box[which].T), tau).vol(k)
+        g, log_w = _g_and_log_w(box, FIT_GRID)
+        return weight * (fitted - iv), g, log_w
+
+    def residuals(x, penalty):
+        full = box.copy()
+        full[refit] = x.reshape(-1, 5)
+        error, g, log_w = parts(full)
+        return np.r_[error, penalty * np.minimum(g - MARGIN, 0).ravel(),
+                     penalty * np.minimum(np.diff(log_w, axis=0) - MARGIN, 0).ravel()]
+
+    def jacobian(x, penalty):
+        """Finite differences. Nudging one parameter of every slice at once gives five evaluations in all,
+        because an expiry's quotes, g and log w depend on its own parameters only."""
+        full = box.copy()
+        full[refit] = x.reshape(-1, 5)
+        error, g, log_w = parts(full)
+        in_g, in_gap = penalty * (g < MARGIN), penalty * (np.diff(log_w, axis=0) < MARGIN)
+        d_error, d_g, d_gap = (np.zeros((*x.shape, n, 5)) for x in (error, in_g, in_gap))
+        for j in range(5):
+            h = 1e-7 * np.maximum(np.abs(full[:, j]), 1e-3)
+            moved = full.copy()
+            moved[:, j] += h
+            new_error, new_g, new_log_w = parts(moved)
+            slope = (new_log_w - log_w) / h[:, None]
+            d_error[np.arange(len(error)), which, j] = (new_error - error) / h[which]
+            d_g[each, :, each, j] = in_g * (new_g - g) / h[:, None]
+            d_gap[each[:-1], :, each[1:], j] = in_gap * slope[1:]  # the later expiry of each pair
+            d_gap[each[:-1], :, each[:-1], j] = -in_gap * slope[:-1]  # the earlier one
+        return np.concatenate([d[..., refit, :].reshape(-1, 5 * refit.sum()) for d in (d_error, d_g, d_gap)])
+
+    for penalty in (0, *PENALTIES):
+        if penalty:
+            lower, upper = bounds[refit, 0].ravel(), bounds[refit, 1].ravel()
+            inside = 1e-9 * (upper - lower)
+            start = np.clip(box[refit].ravel(), lower + inside, upper - inside)
+            r = least_squares(residuals, start, jacobian, bounds=(lower, upper), x_scale="jac",
+                              args=(penalty,), max_nfev=100)
+            box[refit] = r.x.reshape(-1, 5)
+        fitted = [SVISlice._from_box(box[i], taus[i]) if refit[i] else s for i, s in enumerate(slices)]
+        butterfly, calendar = violations(fitted)
+        if not (butterfly.any() or calendar.any()):
+            return fitted, False
+        refit |= butterfly | np.r_[calendar, False] | np.r_[False, calendar]
+    return [ssvi.svi_slice(t) for t in taus], True
+
+
+# ---------------------------------------------------------------------------------------------------------
 # Held-out strikes
 
-METHODS = ["flat_snapshot", "flat_expiry", "linear", "spline", "quadratic", "svi", "ssvi"]
+METHODS = ["flat_snapshot", "flat_expiry", "linear", "spline", "quadratic", "svi", "ssvi", "svi_joint"]
+
+
+def _fit_args(s: pd.DataFrame) -> tuple:
+    """k, iv, tau, weight of one expiry's quotes."""
+    return s["k"].to_numpy(), s["iv"].to_numpy(), s["tau"].iloc[0], s["weight"].to_numpy()
 
 
 def flat_vol(iv, weight) -> float:
@@ -283,10 +400,14 @@ def predict_heldout(quotes: pd.DataFrame, held: pd.DataFrame) -> pd.DataFrame:
     if test.empty:
         return test
     surface = SSVISurface.fit(train["k"], train["iv"], train["tau"], train["weight"])
+    args = {expiry: _fit_args(s) for expiry, s in train.groupby("expiry")}
+    svi = {expiry: SVISlice.fit(*a) for expiry, a in args.items()}
+    repaired, fell_back = repair(list(svi.values()), list(args.values()), surface)
+    joint = dict(zip(svi, repaired))
     out = []
     for expiry, t in test.groupby("expiry"):
-        s = train[train["expiry"] == expiry]
-        x, iv, w, weight, tau = (*(s[c].to_numpy() for c in ("k", "iv", "w", "weight")), s["tau"].iloc[0])
+        x, iv, tau, weight = args[expiry]
+        w = iv**2 * tau
         k = t["k"].to_numpy()
         out.append(t.assign(
             flat_snapshot=flat_vol(train["iv"], train["weight"]),
@@ -294,8 +415,10 @@ def predict_heldout(quotes: pd.DataFrame, held: pd.DataFrame) -> pd.DataFrame:
             linear=np.sqrt(np.interp(k, x, w) / tau),  # flat beyond the last strike
             spline=np.sqrt(np.maximum(CubicSpline(x, w, bc_type="natural")(k), 1e-8) / tau),
             quadratic=np.maximum(np.polyval(np.polyfit(x, iv, 2, w=weight), k), 1e-3),
-            svi=SVISlice.fit(x, iv, tau, weight).vol(k),
+            svi=svi[expiry].vol(k),
             ssvi=surface.vol(k, tau),
+            svi_joint=joint[expiry].vol(k),
+            joint_fell_back=fell_back,
         ))
     return pd.concat(out, ignore_index=True)
 
@@ -367,12 +490,17 @@ def heldout_test(quotes: pd.DataFrame, mode: str = "interpolation", mapper=map) 
     moved = pred.merge(full, on=KEYS, suffixes=("", "_full"))
     shift = 1e4 * (moved["forward"] / moved["forward_full"] - 1).abs()
     before = errors["day"] < CUTOFF
+    methods = _summarise(errors, METHODS, "svi")
+    joint = methods["svi_joint"]
+    joint["rmse_minus_svi"] = -joint["svi_rmse_minus_this"]
+    joint["rmse_minus_svi_ci95"] = [-v for v in reversed(joint["svi_rmse_minus_this_ci95"])]
     return {
         "days": int(pred["ts"].dt.normalize().nunique()), "snapshots": int(pred["ts"].nunique()),
         "slices": int(pred.groupby(KEYS).ngroups), "heldout_quotes": len(pred),
         "median_iv_spread_points": float(100 * pred["iv_spread"].median()),
         "forward_shift_bps_median_p95": [float(v) for v in shift.quantile([0.5, 0.95])],
-        "methods": _summarise(errors, METHODS, "svi"),
+        "svi_joint_fallback_snapshots": int(pred.groupby("ts")["joint_fell_back"].first().sum()),
+        "methods": methods,
         "iv_rmse_before_cutoff": _rmse(errors[before]), "iv_rmse_after_cutoff": _rmse(errors[~before]),
     }, pred
 
@@ -382,18 +510,46 @@ def heldout_test(quotes: pd.DataFrame, mode: str = "interpolation", mapper=map) 
 
 
 def _fit_snapshot(vols: pd.DataFrame) -> dict:
-    """SVI per expiry with and without the butterfly penalty, and one SSVI, for one snapshot."""
+    """SVI per expiry with and without the butterfly penalty, one SSVI, and the repaired SVI slices, for one
+    snapshot."""
     vols = vols[vols.groupby("expiry")["k"].transform("size") >= MIN_QUOTES]
     if vols.empty:
         return {}
     slices = {}
     for expiry, s in vols.groupby("expiry"):
-        args = [s[c].to_numpy() for c in ("k", "iv")] + [s["tau"].iloc[0], s["weight"].to_numpy()]
+        args = _fit_args(s)
         k, iv, _, weight = args
         slices[expiry] = {"free": SVISlice.fit(*args, no_butterfly=False), "clean": SVISlice.fit(*args),
                           "k": k, "atm": float(np.interp(0, k, iv)), "flat": flat_vol(iv, weight)}
     ssvi = SSVISurface.fit(vols["k"], vols["iv"], vols["tau"], vols["weight"])
-    return {"ts": vols["ts"].iloc[0], "slices": slices, "ssvi": ssvi}
+    joint, fell_back = repair([s["clean"] for s in slices.values()],
+                              [_fit_args(s) for _, s in vols.groupby("expiry")], ssvi)
+    for s, repaired in zip(slices.values(), joint):
+        s["joint"] = repaired
+    return {"ts": vols["ts"].iloc[0], "slices": slices, "ssvi": ssvi, "joint_fell_back": fell_back}
+
+
+def joint_diagnostics(fits: list[dict]) -> dict:
+    """Arbitrage left in SVI, SSVI and the repaired SVI on AUDIT_GRID, and what the repair changed."""
+    found = {name: ([], []) for name in ("svi", "ssvi", "svi_joint")}
+    change = []
+    for f in fits:
+        items = list(f["slices"].values())
+        plain, joint = [s["clean"] for s in items], [s["joint"] for s in items]
+        for name, slices in (("svi", plain), ("ssvi", [f["ssvi"].svi_slice(s.tau) for s in plain]),
+                             ("svi_joint", joint)):
+            for total, new in zip(found[name], violations(slices, AUDIT_GRID)):
+                total.extend(new)
+        change += [np.sqrt(np.mean((s["joint"].vol(s["k"]) - s["clean"].vol(s["k"])) ** 2)) for s in items]
+    return {
+        "checked_at": "|k| <= 2 in steps of 0.0002, then geometrically to 1000, and the limit of both wings",
+        "tolerance_on_g_and_log_ratio": TOLERANCE,
+        **{f"butterfly_share_{name}": float(np.mean(b)) for name, (b, _) in found.items()},
+        **{f"calendar_share_{name}": float(np.mean(c)) for name, (_, c) in found.items()},
+        "snapshots": len(fits), "fallback_snapshots": sum(f["joint_fell_back"] for f in fits),
+        "share_of_slices_changed": float(np.mean(np.array(change) > 0)),
+        "mean_vol_change_points": float(100 * np.mean(change)),
+    }
 
 
 def arbitrage_diagnostics(fits: list[dict]) -> dict:
@@ -501,7 +657,7 @@ def run(out_dir, hours=(4, 12, 20), daily_hour: int = 12, workers: int = 4) -> d
             "exception": "max_pair_spread_of_strike was set on forwards from the whole sample"},
         "heldout_interpolation": interpolation,
         "heldout_extrapolation": extrapolation,
-        "arbitrage": arbitrage_diagnostics(fits),
+        "arbitrage": {**arbitrage_diagnostics(fits), "joint_repair": joint_diagnostics(fits)},
         "stability": stability_test(vols, fits),
         "example": _example(max(fits, key=lambda f: len(f["slices"]))),
     }

@@ -28,6 +28,7 @@
       0.8452370890033034,
       22.3573600429261
     ],
+    "svi_joint_fallback_snapshots": 2,
     "methods": {
       "flat_snapshot": {
         "iv_rmse": 8.03346898314927,
@@ -142,6 +143,28 @@
           -0.5906357457185075,
           -0.38527885028983744
         ]
+      },
+      "svi_joint": {
+        "iv_rmse": 1.1427337642077837,
+        "iv_rmse_ci95": [
+          1.0768619961693646,
+          1.2083009430169043
+        ],
+        "iv_mae": 0.649909056238064,
+        "price_rmse_usdt": 53.91389014554773,
+        "price_mae_usdt": 17.8306370956031,
+        "price_mae_pct_forward": 0.0621059085110049,
+        "inside_bid_ask": 0.703813155386082,
+        "svi_rmse_minus_this": 0.07956296001408969,
+        "svi_rmse_minus_this_ci95": [
+          0.020709806614858096,
+          0.1724427140585777
+        ],
+        "rmse_minus_svi": -0.07956296001408969,
+        "rmse_minus_svi_ci95": [
+          -0.1724427140585777,
+          -0.020709806614858096
+        ]
       }
     },
     "iv_rmse_before_cutoff": {
@@ -151,7 +174,8 @@
       "quadratic": 2.1600596173533155,
       "spline": 1.834539305129364,
       "ssvi": 1.7461505407832014,
-      "svi": 1.3387463340139736
+      "svi": 1.3387463340139736,
+      "svi_joint": 1.281560929575303
     },
     "iv_rmse_after_cutoff": {
       "flat_expiry": 7.501046868814104,
@@ -160,7 +184,8 @@
       "quadratic": 2.236377490493617,
       "spline": 1.16673175026121,
       "ssvi": 1.7049209656483335,
-      "svi": 1.1597687552423432
+      "svi": 1.1597687552423432,
+      "svi_joint": 1.0666554759984956
     }
   },
   "heldout_extrapolation": {
@@ -173,6 +198,7 @@
       0.0,
       0.0
     ],
+    "svi_joint_fallback_snapshots": 0,
     "methods": {
       "flat_snapshot": {
         "iv_rmse": 20.380902954967016,
@@ -287,6 +313,28 @@
           -1.5400308189197556,
           -1.1874215313979728
         ]
+      },
+      "svi_joint": {
+        "iv_rmse": 3.073893613155794,
+        "iv_rmse_ci95": [
+          2.9342967255915218,
+          3.2130701593959206
+        ],
+        "iv_mae": 2.0287147800908363,
+        "price_rmse_usdt": 61.83015821478733,
+        "price_mae_usdt": 21.629649418390184,
+        "price_mae_pct_forward": 0.07452178306204216,
+        "inside_bid_ask": 0.4968394437420986,
+        "svi_rmse_minus_this": 0.251767872073029,
+        "svi_rmse_minus_this_ci95": [
+          0.20040927452527166,
+          0.3035525716713805
+        ],
+        "rmse_minus_svi": -0.251767872073029,
+        "rmse_minus_svi_ci95": [
+          -0.3035525716713805,
+          -0.20040927452527166
+        ]
       }
     },
     "iv_rmse_before_cutoff": {
@@ -296,7 +344,8 @@
       "quadratic": 10.209020048758845,
       "spline": 13.714922462816489,
       "ssvi": 4.658969458245828,
-      "svi": 3.682816101340682
+      "svi": 3.682816101340682,
+      "svi_joint": 3.355403834684098
     },
     "iv_rmse_after_cutoff": {
       "flat_expiry": 19.37402256825675,
@@ -305,7 +354,8 @@
       "quadratic": 9.810326705603675,
       "spline": 6.95143471148149,
       "ssvi": 4.697569972666289,
-      "svi": 3.1219134948945393
+      "svi": 3.1219134948945393,
+      "svi_joint": 2.91529496613548
     }
   },
   "arbitrage": {
@@ -318,7 +368,21 @@
     "calendar_share_svi_quoted_strikes": 0.0021551724137931034,
     "calendar_share_svi_wide": 0.2435344827586207,
     "calendar_share_ssvi_wide": 0.0,
-    "ssvi_share_at_butterfly_limit": 0.02054794520547945
+    "ssvi_share_at_butterfly_limit": 0.02054794520547945,
+    "joint_repair": {
+      "checked_at": "|k| <= 2 in steps of 0.0002, then geometrically to 1000, and the limit of both wings",
+      "tolerance_on_g_and_log_ratio": 1e-09,
+      "butterfly_share_svi": 0.00558659217877095,
+      "butterfly_share_ssvi": 0.0,
+      "butterfly_share_svi_joint": 0.0,
+      "calendar_share_svi": 0.38038793103448276,
+      "calendar_share_ssvi": 0.0,
+      "calendar_share_svi_joint": 0.0,
+      "snapshots": 146,
+      "fallback_snapshots": 0,
+      "share_of_slices_changed": 0.648975791433892,
+      "mean_vol_change_points": 0.11547355659444294
+    }
   },
   "stability": {
     "day_pairs": 143,
