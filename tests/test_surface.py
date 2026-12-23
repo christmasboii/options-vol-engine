@@ -3,6 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import brentq
 
 from optvol import black, surface
 from optvol.data import have_data, load_options
@@ -369,3 +370,26 @@ def test_tighter_quotes_weigh_more():
     v = surface.otm_vols(q, surface.implied_forwards(q)).set_index("strike")
     assert v["weight"][28_000] < 0.5 * v["weight"][26_000]
     np.testing.assert_allclose(v["weight"], 1 / np.maximum(v["iv_ask"] - v["iv_bid"], surface.WEIGHT_FLOOR))
+
+
+def test_violations_catch_tiny_and_distant_arbitrage():
+    near = SVISlice(0.04, 0.10, 0.0, 0.0, 0.1, tau=0.1)
+    clean = SVISlice(0.05, 0.11, 0.0, 0.0, 0.1, tau=0.2)
+    assert not np.any(surface.violations([near, clean])[1])
+    slightly_lower = SVISlice(0.04 * (1 - 1e-5), 0.10, 0.0, 0.0, 0.1, tau=0.2)
+    assert surface.violations([near, slightly_lower])[1].all()
+    # below ``near`` only around k = 3, with both wings and everything up to |k| = 1 in order
+    distant = SVISlice(0.04, 0.11, 0.0, 3.0, 0.1, tau=0.2)
+    k = np.linspace(-1, 1, 201)
+    assert (distant.total_variance(k) > near.total_variance(k)).all()
+    assert surface.violations([near, distant])[1].all()
+
+
+def test_violations_catch_a_tiny_butterfly():
+    def vogt(a: float) -> SVISlice:
+        return SVISlice(a, 0.1331, 0.3060, 0.3586, 0.4153)
+
+    k = np.linspace(-3, 3, 60_001)
+    a = brentq(lambda a: vogt(a).butterfly_g(k).min() + 1e-5, -0.041, -0.01)  # worst g is -0.00001
+    assert surface.violations([vogt(a)])[0].all()
+    assert not surface.violations([vogt(a + 1e-3)])[0].any()

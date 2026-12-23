@@ -32,15 +32,16 @@ The **arbitrage-free SVI** here refits the offending expiries together until bot
 | SSVI, one formula for all expiries | none | none |
 | **Arbitrage-free SVI** | none | none |
 
-Both are checked far beyond the quoted strikes. If the refit fails, the snapshot falls back to SSVI, which happened in 2 of 438.
+The table covers one snapshot a day for 146 days, checked on a dense grid far beyond the quoted strikes. If a refit fails, that
+snapshot falls back to SSVI: never in these 146, and twice in the 438 snapshots of the test below.
 
 **The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones. Only two-sided quotes with a usable
 spread are used, so the figures describe the liquid part of the market.
 
 ![Held-out strikes](figures/heldout.png)
 
-- Removing the arbitrage also lowered the error: by 0.08 vol points inside the range (95% interval 0.02 to 0.17) and by 0.25
-  on the outermost strikes (0.20 to 0.30).
+- Removing the arbitrage costs no accuracy. On the outermost strikes it lowers the error by 0.25 vol points (95% interval 0.20 to
+  0.30). Inside the range the gain is small and changes with which strikes are hidden, so treat the two as equal there.
 - Beyond the quoted range it is far better than a cubic spline, 3.1 vol points against 9.8. Measured in USDT, though, SSVI has the
   lowest RMSE there (44 against 62).
 - Yesterday's SVI smile predicts today's quotes with an error of 2.7 vol points, against 10.4 for yesterday's flat volatility.
@@ -106,7 +107,7 @@ cause. Every hour of every position is repriced step by step to see what the res
 - **Hedging hourly**, the risk left splits roughly into thirds: 37%, 37% and 33%, less 7% from small offsetting terms. The
   intervals are wide.
 - **"Price jumps" means everything that happened in 26 extreme hours**, including the jump in implied volatility. Without that
-  category, realised against implied volatility takes 53% and implied-volatility changes 46%. Two days, 14 June and 17 August 2023, drive it.
+  category, realised against implied volatility takes 53% and implied-volatility changes 46%.
 - **Hedging daily**, the largest part is simply that the hedge is out of date.
 - **The split depends on how options are marked.** With volatility held at its entry level, there is no implied-volatility term and
   realised against implied volatility rises to 63%.
