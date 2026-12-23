@@ -73,12 +73,13 @@ def forecast_figure(forecast: dict, path: Path) -> None:
     m = forecast["monthly_vol_points_1d"]
     x = np.array(m["month"], dtype="datetime64[M]")
     left.plot(x, m["realised"], color=GREY, label="Realised")
-    left.plot(x, m["har"], color=BLUE, label="HAR forecast, made the day before")
+    left.plot(x, m["chosen"], color=BLUE, label="Best model, forecast the day before")
     left.set(title="Bitcoin volatility, monthly average", ylabel="Annualised volatility, %", ylim=(0, None))
     left.legend()
-    names = {"yesterday": "Yesterday's value", "garch": "GARCH(1,1)", "mean7": "7-day mean", "ewma": "EWMA", "har": "HAR"}
+    names = {"yesterday": "Yesterday's value", "garch": "GARCH(1,1)", "mean7": "7-day mean", "ewma": "EWMA", "har": "HAR",
+             "chosen": "HAR + 5-minute\n+ weekday"}
     value = [forecast["horizon_1d"]["models"][k]["qlike"] for k in names]
-    right.barh(list(names.values()), value, height=0.62, color=[BLUE if k == "har" else GREY for k in names])
+    right.barh(list(names.values()), value, height=0.62, color=[BLUE if k == "chosen" else GREY for k in names])
     for y, v in enumerate(value):
         right.text(v + 0.01, y, f"{v:.2f}", va="center")
     right.set(title="Next-day forecast error", xlabel="QLIKE loss (lower is better)", xlim=(0, max(value) * 1.15))
@@ -112,6 +113,26 @@ def hedging_figure(hedging: dict, path: Path) -> None:
     _save(fig, path)
 
 
+def attribution_figure(hedging: dict, path: Path) -> None:
+    """Shares of hedged P&L variance, hourly and daily hedging, with 95% intervals."""
+    terms = hedging["attribution"]["marked_at_current_vol"]
+    names = {"stale_delta": "Hedge out of date", "jump": "Price jumps", "vega": "Implied volatility changes",
+             "gamma_theta": "Realised vs implied volatility"}
+    fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.2), sharey=True, sharex=True)
+    for ax, rule, title in ((axes[0], "1h", "Hedged every hour"), (axes[1], "24h", "Hedged once a day")):
+        rows = [terms[rule]["all"]["terms"][t] for t in names]
+        share = 100 * np.array([r["share"] for r in rows])
+        ci = 100 * np.array([r["ci"] for r in rows]).T
+        ax.barh(list(names.values()), share, height=0.62, color=BLUE,
+                xerr=[share - ci[0], ci[1] - share], ecolor=MUTED, error_kw={"lw": 1})
+        for y, v in enumerate(share):
+            ax.text(max(v, ci[1][y]) + 2, y, f"{v:.0f}%", va="center")
+        ax.set(title=title, xlabel="Share of P&L variance, % (line = 95% interval)", xlim=(0, 95))
+        ax.grid(axis="y", visible=False)
+        ax.tick_params(axis="y", length=0)
+    _save(fig, path)
+
+
 def make_all(results_dir, figures_dir) -> None:
     results, figures = Path(results_dir), Path(figures_dir)
     figures.mkdir(parents=True, exist_ok=True)
@@ -121,3 +142,4 @@ def make_all(results_dir, figures_dir) -> None:
     heldout_figure(surface, figures / "heldout.png")
     forecast_figure(forecast, figures / "forecast.png")
     hedging_figure(hedging, figures / "hedging.png")
+    attribution_figure(hedging, figures / "attribution.png")

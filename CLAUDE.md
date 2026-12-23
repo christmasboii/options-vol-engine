@@ -20,3 +20,7 @@ Read this before starting work. `DESIGN.md` has the module contracts.
 - **Nine of 20 deliberately planted bugs passed the first test suite** (dropped costs, an hour's time shift, a weakened baseline). Check that tests fail when the code is broken, not only that they pass.
 - **The first README left out a result that went against HAR** (implied vol and EWMA beat it on the option sample). Report every comparison that is in `results/`.
 - **A second set of 32 planted bugs still found untested statistics code** (Diebold-Mariano lags, day bootstrap, stability and calendar checks). Code that produces a reported p-value or interval needs a hand-checked test as much as the pricing does.
+- **The README once said the leftover hedging risk came "from volatility changing and prices jumping" without measuring it.** Attribution showed realised against implied volatility matters just as much. Do not state a cause that has not been measured.
+- **A jump bucket can hide a quote overshoot whose reversal lands in another bucket.** On 17 August 2023 the implied forward printed 2% below spot and rebounded; the rebound is booked under carry.
+- **Removing "week" from the forecast features also removed "weekday"**, through a prefix match. Match feature names exactly.
+- **NumPy's BLAS threads slow parallel tests down**; set `OPENBLAS_NUM_THREADS=1` when running `pytest -n`.

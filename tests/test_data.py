@@ -1,3 +1,5 @@
+import zipfile
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -36,6 +38,64 @@ def test_corrupt_download_is_rejected(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="checksum"):
         data._fetch("folder/file.zip", tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def write_bars(folder, month: str, open_times: list[pd.Timestamp], closes: list[float], unit: str) -> None:
+    """One monthly zip in the archive's layout, with the header row that the newer files have."""
+    folder.mkdir(parents=True, exist_ok=True)
+    epoch = [int((t - pd.Timestamp(0)) / pd.Timedelta(1, unit)) for t in open_times]
+    rows = [f"{t},1,1,1,{c},5,0,0,0,0,0,0" for t, c in zip(epoch, closes)]
+    with zipfile.ZipFile(folder / f"BTCUSDT-5m-{month}.zip", "w") as z:
+        z.writestr("bars.csv", "\n".join(["open_time,open,high,low,close,volume,a,b,c,d,e,f", *rows]))
+
+
+@pytest.mark.parametrize("name, load, minutes",
+                         [("spot_5m", data.load_spot_5m, 5), ("spot", data.load_spot, 60)])
+def test_bars_are_stamped_at_their_end_in_both_time_units(monkeypatch, tmp_path, name, load, minutes):
+    monkeypatch.setenv("OPTVOL_DATA", str(tmp_path))
+    bar = pd.Timedelta(minutes=minutes)
+    old, new = pd.Timestamp("2024-12-31 22:00"), pd.Timestamp("2025-01-01")
+    folder = tmp_path / "raw" / name
+    write_bars(folder, "2025-01", [new, new + 3 * bar], [30.0, 40.0], "us")  # two bars missing in between
+    write_bars(folder, "2024-12", [old + bar, old, old], [20.0, 10.0, 99.0], "ms")  # unsorted, one duplicate
+    bars = load()
+    assert bars.index.tolist() == [old + bar, old + 2 * bar, new + bar, new + 4 * bar]
+    assert bars["close"].tolist() == [10, 20, 30, 40]
+    for f in folder.iterdir():
+        f.unlink()
+    pd.testing.assert_frame_equal(load(), bars)  # now read from the cache
+
+
+def test_older_download_says_what_is_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPTVOL_DATA", str(tmp_path))
+    for name in ("eoh", "spot"):
+        assert not data.have_data()
+        write_bars(tmp_path / "raw" / name, "2024-12", [pd.Timestamp("2024-12-31")], [1.0], "ms")
+    assert data.have_data() and not data.have_spot_5m()
+    with pytest.raises(FileNotFoundError, match="spot_5m.*optvol download"):
+        data.load_spot_5m()
+    write_bars(tmp_path / "raw" / "spot_5m", "2024-12", [pd.Timestamp("2024-12-31")], [1.0], "ms")
+    assert data.have_spot_5m()
+
+
+def test_download_takes_both_bar_sizes_up_to_the_pinned_month(monkeypatch, tmp_path):
+    months = ("2026-11", "2026-12")
+    monkeypatch.setattr(data, "_list_zip_keys", lambda prefix: [f"{prefix}BTCUSDT-x-{m}.zip" for m in months])
+    fetched = []
+    monkeypatch.setattr(data, "_fetch", lambda key, folder: fetched.append((folder.name, key)))
+    data.download(tmp_path)
+    assert {f for f in fetched if f[0] != "eoh"} == {
+        ("spot", "data/spot/monthly/klines/BTCUSDT/1h/BTCUSDT-x-2026-11.zip"),
+        ("spot_5m", "data/spot/monthly/klines/BTCUSDT/5m/BTCUSDT-x-2026-11.zip")}
+
+
+@pytest.mark.data
+@pytest.mark.skipif(not (data.have_data() and data.have_spot_5m()), reason="dataset absent")
+def test_hourly_and_5_minute_closes_are_identical():
+    hourly, fine = data.load_spot()["close"], data.load_spot_5m()["close"]
+    both = pd.concat([hourly, fine], axis=1, join="inner")
+    assert len(both) > 0.999 * len(hourly)
+    assert (both.iloc[:, 0] == both.iloc[:, 1]).all()
 
 
 @pytest.mark.data

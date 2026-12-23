@@ -148,10 +148,10 @@ class Book:
     gap: np.ndarray  # True while alive but with no snapshot of any option at that hour
 
 
-def build_book(options: pd.DataFrame, close: pd.Series) -> Book:
+def build_book(options: pd.DataFrame, close: pd.Series, vols: pd.DataFrame | None = None) -> Book:
     """Choose positions and line up spot, forward and vols by hour. Missing vols keep the last known value."""
     options = options[options["tau"] * 365.25 <= MAX_DAYS + 1]
-    vols = quoted_vols(options, implied_forwards(options))
+    vols = quoted_vols(options, implied_forwards(options)) if vols is None else vols
     pos = select_positions(options, vols)
     hours = pd.date_range(options["ts"].min(), options["ts"].max(), freq="h")
     spot = close.reindex(hours).ffill().to_numpy()
@@ -236,6 +236,20 @@ def backtest(book: Book, holdings: dict[str, np.ndarray]) -> dict[str, pd.DataFr
 
 # ---------------------------------------------------------------- statistics
 
+def block_draws(group: pd.Series, block: int = 3, n_boot: int = 5000,
+                seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Membership (n_groups, n_rows) as 0/1, and the groups drawn in each resample (n_boot, n_groups).
+
+    Groups (expiries or days) are drawn as circular blocks of consecutive ones.
+    """
+    codes, uniques = pd.factorize(group, sort=True)
+    n = len(uniques)
+    member = (codes[:, None] == np.arange(n)).astype(float).T
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, n, (n_boot, int(np.ceil(n / block))))
+    return member, ((starts[:, :, None] + np.arange(block)) % n).reshape(n_boot, -1)[:, :n]
+
+
 def block_bootstrap(pnl: np.ndarray, expiry: pd.Series, block: int = 3, n_boot: int = 5000,
                     seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """Resampled means and stds, each (n_boot, n_columns), from circular blocks of consecutive expiries.
@@ -243,13 +257,8 @@ def block_bootstrap(pnl: np.ndarray, expiry: pd.Series, block: int = 3, n_boot: 
     Positions sharing an expiry settle on the same price, and neighbouring expiries overlap in time, so whole
     runs of expiries are drawn together. All columns use the same draws, which makes differences paired.
     """
-    codes, uniques = pd.factorize(expiry, sort=True)
-    n = len(uniques)
-    member = (codes[:, None] == np.arange(n)).astype(float).T
+    member, draw = block_draws(expiry, block, n_boot, seed)
     count, total, squares = member.sum(axis=1), member @ pnl, member @ pnl**2
-    rng = np.random.default_rng(seed)
-    starts = rng.integers(0, n, (n_boot, int(np.ceil(n / block))))
-    draw = ((starts[:, :, None] + np.arange(block)) % n).reshape(n_boot, -1)[:, :n]
     size = count[draw].sum(axis=1)[:, None]
     mean = total[draw].sum(axis=1) / size
     var = squares[draw].sum(axis=1) / size - mean**2
@@ -310,8 +319,10 @@ def simulation_results(steps: tuple[int, ...] = (4, 8, 16, 32, 64, 128, 256)) ->
 
 def run(out_dir: str | Path) -> dict:
     """Simulation check and backtest; writes ``hedging.json`` (aggregates only, no quotes)."""
-    options = load_options()
-    book = build_book(options, load_spot()["close"])
+    options, close = load_options(), load_spot()["close"]
+    options = options[options["tau"] * 365.25 <= MAX_DAYS + 1]
+    vols = quoted_vols(options, implied_forwards(options))
+    book = build_book(options, close, vols)
     p = book.positions
     result = backtest(book, rules(book))
 
@@ -328,6 +339,9 @@ def run(out_dir: str | Path) -> dict:
     for h in (24, 8, 4, 1):
         each = scale * discrete_hedge_std(p["vega"][atm], p["iv"][atm], life / h)
         theory[f"{h}h"] = np.sqrt(np.mean(each**2))
+    from optvol import attribution  # here because attribution itself builds on this module
+
+    atm_std = result["gross"][atm].std(ddof=0)
     out = {
         "simulation": simulation_results(),
         "backtest": {
@@ -356,9 +370,12 @@ def run(out_dir: str | Path) -> dict:
                 ("8h", "24h"), ("4h", "8h"), ("1h", "4h"), ("band_0.05", "4h"),
                 ("24h_flat_atm_vol", "24h"), ("1h_flat_atm_vol", "1h")]),
             "atm_std_if_only_discrete_hedging_mattered": theory,
+            "atm_variance_share_of_discrete_hedging": {h: (theory[h] / atm_std[h]) ** 2 for h in theory},
             "ignored_carry_1h": {side: result["carry"]["1h"][p["is_call"] == flag].mean()
                                  for side, flag in (("calls", True), ("puts", False))},
         },
+        "attribution": attribution.attribution_results(book),
+        "min_variance_delta": attribution.min_variance_results(options, vols, close, book),
     }
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "hedging.json").write_text(json.dumps(out, indent=1))

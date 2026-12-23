@@ -4,12 +4,16 @@ Prices options three ways, fits a volatility surface to real Bitcoin option quot
 tests how well delta hedging works once trading costs are included. Written in Python with NumPy and SciPy; the
 models are implemented here, not imported.
 
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/christmasboii/options-vol-engine/blob/main/demo.ipynb)
+Try it in the browser: the notebook prices an option, fits a smile to one real day of quotes and simulates a hedge, in about a minute.
+
 | Question | Result |
 |---|---|
 | Are the prices right? | Matches 12 textbook values (Hull, Haug); put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
 | Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
-| Does the forecast beat "same as yesterday"? | Yes: next-day error is **13% lower** in vol points and 49% lower on QLIKE, over 2021 to 2026. Against a simple moving average (EWMA) the gain is only 2% and 10% |
+| Does the forecast beat simple methods? | For the next day, yes: QLIKE error is **56% lower** than reusing yesterday's value and 22% lower than a moving average (EWMA), over 2021 to 2026. For the next week, it does not beat the moving average reliably |
 | What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
+| What risk is left after hedging? | In about equal parts: volatility coming in different from what was priced, implied volatility changing, and price jumps |
 
 ## Volatility changes with strike
 
@@ -36,8 +40,8 @@ spread are used, so the figures describe the liquid part of the market.
 
 ## Forecasting volatility
 
-Every model is run forward from January 2021 to November 2026 using only past data. GARCH and HAR are refitted
-monthly; the EWMA decay is fixed on data before 2021.
+Every model is run forward from January 2021 to November 2026 using only past data. The regressions and GARCH are
+refitted monthly; the EWMA decay is fixed on data before 2021.
 
 ![Volatility forecast](figures/forecast.png)
 
@@ -47,15 +51,22 @@ monthly; the EWMA decay is fixed on data before 2021.
 | GARCH(1,1) | 0.51 | 28.8 | 0.28 | 22.7 |
 | 7-day mean | 0.48 | 25.4 | 0.29 | 20.0 |
 | EWMA | 0.45 | 24.9 | 0.22 | 18.9 |
-| **HAR** | **0.41** | **24.4** | **0.20** | **18.7** |
+| HAR | 0.41 | 24.4 | **0.20** | **18.7** |
+| **HAR + 5-minute data + weekday** | **0.35** | **24.0** | 0.21 | 19.5 |
 
-HAR regresses tomorrow's volatility on the last day, week and month. QLIKE is the standard loss for variance
-forecasts; it punishes under-forecasting hard, which is why it separates the models more than RMSE does. At seven
-days HAR's lead over the much simpler EWMA is not statistically significant (p = 0.12). GARCH runs about 14 vol
-points too high, and HAR 6 to 7.
+HAR regresses tomorrow's volatility on the last day, week and month. The last row measures past volatility from
+5-minute prices, which is less noisy, and allows for quieter weekends (the 7-day version also adds the EWMA). It was picked from
+25 candidates using 2019 and 2020 only, then run on the test period once.
+
+- **Next day:** it has the lowest QLIKE in every year. In vol points the gain over HAR is not significant (p = 0.21).
+- **Next 7 days:** the extra data did not help. It is no better than plain HAR on QLIKE and worse in vol points.
+- **All the regressions forecast too high:** by 6 to 9 vol points on average, and GARCH by 14.
+
+QLIKE is the standard loss for variance forecasts. It punishes under-forecasting hard, which is why it separates the
+models more than RMSE does.
 
 **Option prices may know more.** On the 141 days that also have option quotes, the market's implied volatility gave the best
-seven-day forecast (QLIKE 0.23), then EWMA (0.25), then HAR (0.30). That is only about 20 separate weeks, so it is a hint,
+seven-day forecast (QLIKE 0.23), then EWMA (0.25), HAR (0.30) and the new model (0.36). That is only about 20 separate weeks, so it is a hint,
 not a finding.
 
 ## Hedging with trading costs
@@ -73,9 +84,29 @@ Sell an option at mid, hold spot Bitcoin against its delta, and settle at expiry
 | Every hour | 0.63 | 97% (93 to 99) | 0.23 |
 | When delta moves 0.05 | 0.69 | 97% (92 to 98) | 0.12 |
 
-Standard deviations and variance removed are before costs; the chart shows them after 5 bps. On simulated prices with known volatility, the same code reproduces the
-theoretical error to about 1% at 256 hedges. On real quotes the at-the-money error at hourly hedging is about five times what
-discrete hedging alone would cause, so most of the remaining risk comes from volatility changing and prices jumping.
+Standard deviations and variance removed are before costs; the chart shows them after 5 bps. On simulated prices with known volatility, the same code reproduces
+the theoretical error to about 1% at 256 hedges.
+
+### Where the remaining risk comes from
+
+On real quotes, the at-the-money error with hourly hedging is about five times what the gaps between hedges alone would
+cause. Every hour of every position is repriced step by step to see what the rest is, as a trading desk's "P&L explain" does.
+
+![Risk attribution](figures/attribution.png)
+
+- **Hedging hourly**, the risk left splits about equally three ways. Small offsetting terms make up the difference to 100%, and
+  0.1% is unexplained.
+- **Hedging daily**, the largest part is simply that the hedge is out of date.
+- **The jump share is uncertain** (6% to 77%): it comes from only 26 hours, above all the crash of 17 August 2023.
+- **The split depends on how options are marked.** With volatility held at its entry level, there is no implied-volatility term and
+  realised against implied volatility rises to 63%.
+
+### Smarter hedges did not help
+
+Implied volatility tends to move with the price, so the textbook delta is not the lowest-risk hedge in theory. Two corrections were
+fixed in advance and tested on 1,747 options over 106 days. The Hull-White (2017) regression changed one-day squared error
+by 2% (95% interval: 21% worse to 18% better), and moving the smile with the price made it 4% worse (10% worse to 6% better).
+Neither can be told apart from no change.
 
 Using one at-the-money volatility for every delta hedges as well as using the full smile (0.61 against 0.63, a
 difference too small to measure). A better surface gives better prices here, not better hedges.
@@ -92,7 +123,7 @@ pytest -q -n 4                       # no download needed; data tests skip thems
 optvol price --help                  # Black-Scholes, binomial tree or Monte Carlo, with Greeks
 optvol iv --help                     # implied volatility from a price
 
-optvol download                      # about 60 MB from Binance's public archive, checksums verified
+optvol download                      # about 110 MB from Binance's public archive, checksums verified
 optvol run all                       # rewrites results/, about 90 seconds on 4 cores
 optvol figures                       # redraws figures/ from results/
 ```
@@ -104,6 +135,7 @@ optvol figures                       # redraws figures/ from results/
 | `surface.py` | Implied forwards, SVI, SSVI, hidden-strike test, arbitrage checks |
 | `forecast.py` | Realised variance, EWMA, GARCH, HAR, walk-forward test |
 | `hedging.py` | Hedging simulation and the test on real quotes |
+| `attribution.py` | Splits hedged P&L by cause; tests the smarter hedges |
 | `data.py` | Download, checksum and cleaning |
 
 ## Limits

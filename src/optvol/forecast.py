@@ -8,11 +8,17 @@ containing any incomplete day is dropped from both training and scoring.
 
 Development period: up to 2020-12-31 (used to choose the EWMA decay). Test period: 2021-01-01 onwards.
 GARCH and HAR are refitted at the start of every month on all earlier data.
+
+The ``chosen`` model is an improved HAR. The candidates, most with inputs from 5-minute returns, are compared
+on forecasts for 2019-2020, and only the one with the lowest QLIKE there is run on the test period. So its
+p-values need no correction for the number of candidates tried. The target is the same for every model:
+5-minute data only gives less noisy inputs.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +27,7 @@ from scipy.optimize import minimize
 from scipy.signal import lfilter
 from scipy.stats import norm
 
-from optvol.data import load_options, load_spot
+from optvol.data import load_options, load_spot, load_spot_5m
 from optvol.hedging import atm_vols, quoted_vols
 from optvol.surface import implied_forwards
 
@@ -29,6 +35,21 @@ DAYS = 365.25
 TEST_START = pd.Timestamp("2021-01-01")
 MODELS = ["yesterday", "mean7", "ewma", "garch", "har"]
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
+
+# Candidates for a better HAR, listed before any was run: every feature set with every fit, plus one average.
+VALID_START = pd.Timestamp("2019-01-01")  # development forecasts are scored from here to the end of 2020
+FEATURE_SETS = {  # inputs of the day/week/month terms, then extra features
+    "har": ("rv",),
+    "har5": ("rv5",),
+    "har5+weekday": ("rv5", "weekday"),
+    "har5+down": ("rv5", "down"),
+    "har5+jump": ("rv5", "jump"),
+    "har5+ewma": ("rv5", "ewma"),
+    "har5+weekday+ewma": ("rv5", "weekday", "ewma"),
+    "har5+all": ("rv5", "weekday", "down", "jump", "ewma"),
+}
+FITS = ("lognormal", "ratio", "qlike")
+AVERAGE_OF = ("har/lognormal", "har5+weekday/qlike", "ewma")  # mean of the old HAR, a new one and the EWMA
 
 
 # ---------------------------------------------------------------- data and targets
@@ -48,6 +69,23 @@ def daily_variance(close: pd.Series) -> pd.DataFrame:
     rv = (r2["sum"] * 24 / r2["count"]).where(r2["count"] >= 12).ffill()
     out = pd.DataFrame({"rv": rv, "ret": last.diff(), "complete": r2["count"].eq(24)})
     return out.iloc[1:]  # the first listed day is partial
+
+
+def intraday_measures(close: pd.Series) -> pd.DataFrame:
+    """Per UTC day, from 5-minute closes indexed by bar end: three measures of that day's variance.
+
+    ``rv5`` sums squared returns, ``down5`` only those of falling bars, and ``bipower5`` sums
+    (pi/2) |r[i]| |r[i-1]|, which barely reacts to one isolated jump. Each is 288 x the average over the bars
+    seen, so missing bars do not shrink it; a day with under half its bars repeats the day before.
+    """
+    step = pd.Timedelta(minutes=5)
+    r = np.log(close).diff().where(close.index.to_series().diff() == step)  # NaN across a gap
+    bars = pd.DataFrame({"rv5": r**2, "down5": (r**2).where((r < 0) | r.isna(), 0.0),
+                         "bipower5": np.pi / 2 * r.abs() * r.abs().shift()})
+    by_day = bars.groupby((close.index - step).normalize())
+    mean, seen = by_day.mean(), by_day["rv5"].count()
+    days = pd.date_range(mean.index[0], mean.index[-1])
+    return (288 * mean.where(seen >= 144)).reindex(days).ffill()
 
 
 def make_target(daily: pd.DataFrame, horizon: int) -> pd.Series:
@@ -97,42 +135,110 @@ def garch_forecast(ret: np.ndarray, params: tuple[float, float, float], h0: floa
     return long_run + weight * (next_day - long_run)
 
 
+def ewma(rv: pd.Series, decay: float) -> pd.Series:
+    """Exponentially weighted mean: new = decay x old + (1 - decay) x latest RV."""
+    return rv.ewm(alpha=1 - decay, adjust=False).mean()
+
+
 def har_features(rv: pd.Series) -> np.ndarray:
     """Columns: 1, log RV of the last day, log mean RV over 7 days and over 30 days."""
     logs = [np.log(rv.rolling(k).mean()) for k in (1, 7, 30)]
     return np.column_stack([np.ones(len(rv)), *logs])
 
 
+def features(daily: pd.DataFrame, names: tuple[str, ...], decay: float) -> pd.DataFrame:
+    """HAR terms of the column ``names[0]``, then the features in ``names[1:]``; row t uses days <= t."""
+    x = pd.DataFrame(har_features(daily[names[0]]), daily.index, ["const", "day", "week", "month"])
+    for name in names[1:]:
+        if name == "weekday":  # of the first day being forecast; Monday is the base
+            for d in range(1, 7):
+                x[f"weekday{d}"] = ((daily.index + DAY).day_of_week == d).astype(float)
+        elif name == "down":  # share of the last day's variance that came from falling bars
+            x[name] = np.log(daily["down5"] / daily["rv5"])
+        elif name == "jump":  # how far the last day's variance exceeds its jump-free estimate
+            x[name] = np.log((daily["rv5"] / daily["bipower5"]).clip(lower=1))
+        elif name == "ewma":
+            x[name] = np.log(ewma(daily["rv"], decay))
+        else:
+            raise ValueError(f"unknown feature {name}")
+    return x
+
+
+def fit_log_linear(x: np.ndarray, log_y: np.ndarray, fit: str) -> np.ndarray:
+    """Coefficients b of the variance forecast exp(x b); column 0 of x must be the constant.
+
+    All three start from least squares on the log, which forecasts the median, not the mean:
+
+    * ``lognormal`` multiplies by exp(residual variance / 2), right if the residuals are normal;
+    * ``ratio`` multiplies by the average of actual / forecast, whatever the residuals' distribution;
+    * ``qlike`` refits every coefficient to minimise average QLIKE, a convex problem.
+    """
+    b, *_ = np.linalg.lstsq(x, log_y, rcond=None)
+    resid = log_y - x @ b
+    if fit == "lognormal":
+        b[0] += resid @ resid / (len(log_y) - x.shape[1]) / 2
+        return b
+    b[0] += np.log(np.mean(np.exp(resid)))
+    if fit == "ratio":
+        return b
+
+    def ratio(b: np.ndarray) -> np.ndarray:
+        return np.exp(log_y - x @ b)
+
+    n = len(log_y)
+    return minimize(lambda b: np.mean(ratio(b) + x @ b), b, method="trust-exact", options={"gtol": 1e-8},
+                    jac=lambda b: x.T @ (1 - ratio(b)) / n, hess=lambda b: (x.T * ratio(b)) @ x / n).x
+
+
+def refit_months(index: pd.DatetimeIndex, start: pd.Timestamp) -> Iterator[tuple[np.ndarray, int]]:
+    """For each month from ``start``: the rows forecast in it, and the days known when the first is made."""
+    months = (index + DAY).to_period("M")  # month of the first day being forecast
+    for month in months[index.get_loc(start - DAY):].unique():
+        rows = np.flatnonzero(months == month)
+        yield rows, rows[0] + 1
+
+
+def log_linear_walk_forward(features: pd.DataFrame, target: pd.Series, horizon: int, fit: str,
+                            start: pd.Timestamp = TEST_START) -> pd.Series:
+    """Forecasts of one HAR-type model, refitted every month on all earlier data.
+
+    A training row made on day s is used only when its target window has ended by the refit: s + horizon is
+    at most the last known day.
+    """
+    x, y = features.to_numpy(), np.log(target.to_numpy())
+    usable = np.isfinite(x).all(axis=1) & np.isfinite(y)
+    out = pd.Series(np.nan, index=features.index)
+    for rows, n_known in refit_months(features.index, start):
+        train = np.flatnonzero(usable[: max(n_known - horizon, 0)])
+        out.iloc[rows] = np.exp(x[rows] @ fit_log_linear(x[train], y[train], fit))
+    return out.loc[start - DAY:]
+
+
+def candidate_forecast(daily: pd.DataFrame, horizon: int, name: str, decay: float,
+                       start: pd.Timestamp = TEST_START) -> pd.Series:
+    """Walk-forward forecasts of one candidate: "<feature set>/<fit>", "ewma" or "average"."""
+    if name == "ewma":
+        return ewma(daily["rv"], decay).loc[start - DAY:]
+    if name == "average":
+        return sum(candidate_forecast(daily, horizon, m, decay, start) for m in AVERAGE_OF) / len(AVERAGE_OF)
+    feature_set, fit = name.split("/")
+    x = features(daily, FEATURE_SETS[feature_set], decay)
+    return log_linear_walk_forward(x, make_target(daily, horizon), horizon, fit, start)
+
+
 def walk_forward(daily: pd.DataFrame, horizon: int, decay: float,
                  start: pd.Timestamp = TEST_START) -> pd.DataFrame:
-    """Forecasts of every model, indexed by the day at whose end they are made.
-
-    A refit at month start m sees data up to day m-1. A HAR training row made on day s is used only when its
-    target window has ended by then, that is s + horizon <= m-1.
-    """
+    """Forecasts of the five original models, indexed by the day at whose end they are made."""
     rv, ret = daily["rv"], daily["ret"].to_numpy()
     out = pd.DataFrame(index=daily.index, columns=MODELS, dtype=float)
     out["yesterday"] = rv
     out["mean7"] = rv.rolling(7).mean()
-    out["ewma"] = rv.ewm(alpha=1 - decay, adjust=False).mean()
-
-    x = har_features(rv)
-    y = np.log(make_target(daily, horizon).to_numpy())
-    usable = np.isfinite(x).all(axis=1) & np.isfinite(y)
-    first = daily.index.get_loc(start - DAY)
-    months = (daily.index + DAY).to_period("M")  # month of the first day being forecast
-    for month in months[first:].unique():
-        rows = np.flatnonzero(months == month)
-        n_known = rows[0] + 1  # days observed when the month's first forecast is made
+    out["ewma"] = ewma(rv, decay)
+    for rows, n_known in refit_months(daily.index, start):
         params = fit_garch(ret[:n_known])
         h0 = float(np.mean(ret[:n_known] ** 2))
         out.iloc[rows, 3] = garch_forecast(ret[: rows[-1] + 1], params, h0, horizon)[rows]
-
-        train = np.flatnonzero(usable[: max(n_known - horizon, 0)])
-        coef, *_ = np.linalg.lstsq(x[train], y[train], rcond=None)
-        resid_var = np.sum((y[train] - x[train] @ coef) ** 2) / (len(train) - x.shape[1])
-        # E[exp(Z)] = exp(mean + var/2) for normal Z; without the second term the forecast is the median
-        out.iloc[rows, 4] = np.exp(x[rows] @ coef + resid_var / 2)
+    out["har"] = candidate_forecast(daily, horizon, "har/lognormal", decay, start)
     return out.loc[start - DAY:]
 
 
@@ -154,7 +260,7 @@ def choose_decay(daily: pd.DataFrame, horizon: int, end: pd.Timestamp = TEST_STA
     dev = daily.loc[: end - DAY]
     target = make_target(dev, horizon).iloc[30:]
     grid = np.round(np.arange(0.50, 0.99, 0.02), 2)
-    losses = [qlike(target, dev["rv"].ewm(alpha=1 - g, adjust=False).mean().iloc[30:]).mean() for g in grid]
+    losses = [qlike(target, ewma(dev["rv"], g).iloc[30:]).mean() for g in grid]
     return float(grid[int(np.argmin(losses))])
 
 
@@ -175,7 +281,11 @@ def diebold_mariano(base_loss: np.ndarray, model_loss: np.ndarray, horizon: int)
 
 
 def score(actual: pd.Series, forecasts: pd.DataFrame) -> dict[str, dict[str, float]]:
-    """Average losses of each column of ``forecasts``."""
+    """Average losses of each column of ``forecasts``.
+
+    A forecast of the right mean variance has ``mean_actual_over_forecast`` = 1 but a positive bias in vol
+    points, because the average of a square root is below the square root of the average.
+    """
     table = {}
     for name, f in forecasts.items():
         vol_err = vol_points(f) - vol_points(actual)
@@ -184,29 +294,82 @@ def score(actual: pd.Series, forecasts: pd.DataFrame) -> dict[str, dict[str, flo
             "rmse_vol_points": float(np.sqrt((vol_err**2).mean())),
             "bias_vol_points": float(vol_err.mean()),
             "mse_variance_x1e6": float(((f - actual) ** 2).mean() * 1e6),
+            "mean_actual_over_forecast": float((actual / f).mean()),
         }
     return table
+
+
+def compare_on_development(daily: pd.DataFrame, horizon: int) -> dict:
+    """Score the EWMA and every candidate on 2019-2020, name the best by QLIKE and take it apart.
+
+    The data are cut at the end of 2020 before anything is computed, and the EWMA decay uses data before 2019.
+    ``ablation`` changes one thing at a time in the chosen model: a feature left out, hourly inputs, or
+    another fit. A positive DM statistic means the chosen model is better than that row.
+    """
+    dev = daily.loc[: TEST_START - DAY]
+    target = make_target(dev, horizon)
+    decay = choose_decay(dev, horizon, VALID_START)
+    names = [f"{feature_set}/{fit}" for feature_set in FEATURE_SETS for fit in FITS] + ["average"]
+    f = pd.DataFrame({n: candidate_forecast(dev, horizon, n, decay, VALID_START) for n in ["ewma", *names]})
+    actual = target.loc[f.index].dropna()
+    chosen = min(names, key=lambda n: qlike(actual, f[n].loc[actual.index]).mean())
+
+    def table(forecasts: pd.DataFrame) -> dict[str, dict]:
+        forecasts = forecasts.loc[actual.index]
+        rows = score(actual, forecasts)
+        for n, row in rows.items():
+            if not forecasts[n].equals(f[chosen].loc[actual.index]):
+                row["dm_qlike_chosen_vs_this"] = diebold_mariano(
+                    qlike(actual, forecasts[n]), qlike(actual, f[chosen].loc[actual.index]), horizon)
+        return rows
+
+    return {"chosen": chosen, "n_forecasts": len(actual),
+            "first_target_day": str((actual.index[0] + DAY).date()),
+            "last_target_day": str((actual.index[-1] + horizon * DAY).date()), "ewma_decay": decay,
+            "candidates": table(f), "ablation": table(_ablation(dev, horizon, chosen, decay))}
+
+
+def _ablation(dev: pd.DataFrame, horizon: int, chosen: str, decay: float) -> pd.DataFrame:
+    """Development forecasts of the chosen model with one thing changed at a time."""
+    if chosen == "average":  # nothing to take apart but its members, which are candidates already
+        return pd.DataFrame(index=dev.loc[VALID_START - DAY:].index)
+    feature_set, fit = chosen.split("/")
+    names, target = FEATURE_SETS[feature_set], make_target(dev, horizon)
+    x = features(dev, names, decay)
+    variants = {f"without {n}": (x.loc[:, ~x.columns.str.fullmatch(rf"{n}\d?")], fit)  # weekday1 .. weekday6
+                for n in ("day", "week", "month", *names[1:])}
+    if names[0] == "rv5":
+        variants["hourly inputs"] = (x.assign(**features(dev, ("rv",), decay)), fit)
+    variants |= {f"{other} fit": (x, other) for other in FITS if other != fit}
+    return pd.DataFrame({label: log_linear_walk_forward(v, target, horizon, how, VALID_START)
+                         for label, (v, how) in variants.items()})
 
 
 def evaluate(daily: pd.DataFrame, horizon: int) -> tuple[dict, pd.DataFrame]:
     """Walk forward over the test period; returns the summary and the forecasts with their target."""
     decay = choose_decay(daily, horizon)
+    development = compare_on_development(daily, horizon)
     f = walk_forward(daily, horizon, decay)
+    f["chosen"] = candidate_forecast(daily, horizon, development["chosen"], decay)
+    models = [*MODELS, "chosen"]
     f["actual"] = make_target(daily, horizon)
     scored = f.dropna()
-    actual, preds = scored["actual"], scored[MODELS]
+    actual, preds = scored["actual"], scored[models]
     loss = preds.apply(lambda col: qlike(actual, col))
     sq_err = preds.apply(lambda col: (vol_points(col) - vol_points(actual)) ** 2)
     table = score(actual, preds)
-    for m in MODELS:
+    for m in models:
         reduction = 1 - loss[m].mean() / loss["yesterday"].mean()
         table[m]["qlike_reduction_vs_yesterday_pct"] = float(100 * reduction)
         if m != "yesterday":
             table[m]["dm_qlike_vs_yesterday"] = diebold_mariano(loss["yesterday"], loss[m], horizon)
             table[m]["dm_vol_sq_error_vs_yesterday"] = diebold_mariano(
                 sq_err["yesterday"], sq_err[m], horizon)
-        if m != "har":
+        if m not in ("har", "chosen"):
             table[m]["dm_qlike_har_vs_this"] = diebold_mariano(loss[m], loss["har"], horizon)
+        if m != "chosen":
+            table[m]["dm_qlike_chosen_vs_this"] = diebold_mariano(loss[m], loss["chosen"], horizon)
+            table[m]["dm_vol_sq_error_chosen_vs_this"] = diebold_mariano(sq_err[m], sq_err["chosen"], horizon)
     first_target_day = scored.index + DAY
     summary = {
         "n_forecasts": len(scored),
@@ -215,8 +378,10 @@ def evaluate(daily: pd.DataFrame, horizon: int) -> tuple[dict, pd.DataFrame]:
         "first_target_day": str(first_target_day[0].date()),
         "last_target_day": str((scored.index[-1] + horizon * DAY).date()),
         "ewma_decay_chosen_on_development": decay,
+        "chosen_model": development["chosen"],
+        "development": development,
         "models": table,
-        "by_year": {str(y): {"n": len(g), "models": score(g["actual"], g[MODELS])}
+        "by_year": {str(y): {"n": len(g), "models": score(g["actual"], g[models])}
                     for y, g in scored.groupby(first_target_day.year)},
     }
     return summary, f
@@ -249,7 +414,7 @@ def compare_with_implied(forecasts: pd.DataFrame, implied: pd.Series, horizon: i
 
 def run(out_dir: str | Path) -> dict:
     """Evaluate both horizons and write ``forecast.json``."""
-    daily = daily_variance(load_spot()["close"])
+    daily = daily_variance(load_spot()["close"]).join(intraday_measures(load_spot_5m()["close"]))
     out = {"n_days": len(daily), "n_incomplete_days": int((~daily["complete"]).sum()),
            "test_start": str(TEST_START.date())}
     for horizon in (1, 7):
@@ -259,11 +424,12 @@ def run(out_dir: str | Path) -> dict:
             out["implied_vol_comparison_7d"] = compare_with_implied(f, implied_variance(load_options(), 7), 7)
         else:
             scored = f.dropna()
-            monthly = scored.groupby((scored.index + DAY).to_period("M"))[["actual", "har"]].mean()
+            monthly = scored.groupby((scored.index + DAY).to_period("M"))[["actual", "har", "chosen"]].mean()
             out["monthly_vol_points_1d"] = {
                 "month": [str(m) for m in monthly.index],
                 "realised": vol_points(monthly["actual"]).round(3).tolist(),
                 "har": vol_points(monthly["har"]).round(3).tolist(),
+                "chosen": vol_points(monthly["chosen"]).round(3).tolist(),
             }
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "forecast.json").write_text(json.dumps(out, indent=1))

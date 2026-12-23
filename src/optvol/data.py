@@ -1,9 +1,10 @@
 """Download and clean the public Binance Vision files.
 
-Two datasets are used:
+Three datasets are used:
 
 * ``EOHSummary``: hourly snapshots of every listed BTC option, 2023-05-18 to 2023-10-23.
-* hourly BTCUSDT spot bars, 2017-08 onwards.
+* hourly BTCUSDT spot bars, 2017-08 onwards;
+* 5-minute BTCUSDT spot bars over the same months, used only as forecast inputs.
 
 Raw files are never committed. They are cached under ``data/`` (or ``$OPTVOL_DATA``).
 
@@ -28,6 +29,7 @@ import pandas as pd
 BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 OPTIONS_PREFIX = "data/option/daily/EOHSummary/BTCUSDT/"
 SPOT_PREFIX = "data/spot/monthly/klines/BTCUSDT/1h/"
+SPOT_5M_PREFIX = "data/spot/monthly/klines/BTCUSDT/5m/"
 SPOT_LAST_MONTH = "2026-11"  # pinned so that results do not move when new months appear
 YEAR_SECONDS = 365.25 * 24 * 3600
 MAX_ASK = 1e6  # the archive uses 1e8 as "no ask"
@@ -70,12 +72,13 @@ def _fetch(key: str, folder: Path) -> None:
 
 
 def download(root: Path | None = None) -> None:
+    """Fetch every raw file that is not there yet, so rerunning only adds what is missing."""
     root = root or data_dir()
-    for prefix, name in ((OPTIONS_PREFIX, "eoh"), (SPOT_PREFIX, "spot")):
+    for prefix, name in ((OPTIONS_PREFIX, "eoh"), (SPOT_PREFIX, "spot"), (SPOT_5M_PREFIX, "spot_5m")):
         folder = root / "raw" / name
         folder.mkdir(parents=True, exist_ok=True)
         keys = _list_zip_keys(prefix)
-        if name == "spot":
+        if name != "eoh":
             keys = [k for k in keys if k[-11:-4] <= SPOT_LAST_MONTH]
         with ThreadPoolExecutor(6) as pool:
             list(pool.map(lambda k: _fetch(k, folder), keys))
@@ -89,12 +92,18 @@ def _read_zip(path: Path, **kw) -> pd.DataFrame:
 def _raw_files(name: str) -> list[Path]:
     files = sorted((data_dir() / "raw" / name).glob("*.zip"))
     if not files:
-        raise FileNotFoundError("dataset not found; run `optvol download` first")
+        raise FileNotFoundError(f"no {name} files in {data_dir() / 'raw'}; run `optvol download` "
+                                "(it fetches only what is missing)")
     return files
 
 
 def have_data() -> bool:
-    return any((data_dir() / "raw" / "eoh").glob("*.zip")) and any((data_dir() / "raw" / "spot").glob("*.zip"))
+    """Options and hourly spot are here. An older download can lack 5-minute bars: see ``have_spot_5m``."""
+    return all(any((data_dir() / "raw" / name).glob("*.zip")) for name in ("eoh", "spot"))
+
+
+def have_spot_5m() -> bool:
+    return any((data_dir() / "raw" / "spot_5m").glob("*.zip"))
 
 
 def parse_symbol(symbols: pd.Series) -> pd.DataFrame:
@@ -144,19 +153,33 @@ def load_options() -> pd.DataFrame:
     return df
 
 
-def load_spot() -> pd.DataFrame:
-    """Hourly spot bars indexed by the bar's END time ``ts`` (when its close is known)."""
-    cache = data_dir() / "spot.parquet"
+def _load_bars(name: str, length: pd.Timedelta) -> pd.DataFrame:
+    """Bars of one length from ``raw/<name>``, indexed by END time, sorted, without duplicates.
+
+    Missing bars stay missing: nothing is filled in, so callers must check the time between rows.
+    """
+    cache = data_dir() / f"{name}.parquet"
     if cache.exists():
         return pd.read_parquet(cache)
+    columns = ["open_time", "open", "high", "low", "close", "volume"]
     frames = []
-    for f in _raw_files("spot"):
-        x = _read_zip(f, header=None, usecols=range(6), names=["open_time", "open", "high", "low", "close", "volume"])
+    for f in _raw_files(name):
+        x = _read_zip(f, header=None, usecols=range(6), names=columns)
         x = x.apply(pd.to_numeric, errors="coerce").dropna()  # drops the header row where there is one
         unit = "us" if x["open_time"].iloc[0] > 1e14 else "ms"  # the archive moved to microseconds in 2025
-        x["ts"] = pd.to_datetime(x.pop("open_time").astype("int64"), unit=unit) + pd.Timedelta(hours=1)
+        x["ts"] = pd.to_datetime(x.pop("open_time").astype("int64"), unit=unit) + length
         frames.append(x)
     df = pd.concat(frames).set_index("ts").sort_index()
     df = df[~df.index.duplicated()]
     df.to_parquet(cache)
     return df
+
+
+def load_spot() -> pd.DataFrame:
+    """Hourly spot bars indexed by the bar's END time ``ts`` (when its close is known)."""
+    return _load_bars("spot", pd.Timedelta(hours=1))
+
+
+def load_spot_5m() -> pd.DataFrame:
+    """5-minute spot bars indexed by the bar's END time ``ts``, like ``load_spot``."""
+    return _load_bars("spot_5m", pd.Timedelta(minutes=5))

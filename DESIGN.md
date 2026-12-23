@@ -26,12 +26,18 @@ All functions are vectorised with NumPy broadcasting; invalid inputs give NaN ra
 - `run(out_dir)`: writes `results/surface.json`
 
 ## forecast.py
-- daily realised variance from hourly spot; models: yesterday's value, trailing mean, EWMA, GARCH(1,1), HAR
+- daily realised variance from hourly spot; models: yesterday's value, trailing mean, EWMA, GARCH(1,1), HAR,
+  and one extended HAR per horizon chosen on 2019-2020 only (`chosen`)
 - walk-forward only; `run(out_dir)`: writes `results/forecast.json`
 
 ## hedging.py
 - `simulate_gbm_hedge(...)`: hedging error under known vol, checked against theory
 - `backtest(...)`: delta hedge on real quotes with trading costs; `run(out_dir)`: writes `results/hedging.json`
+
+## attribution.py
+- `attribute(book, hold, ...)`: hedged P&L split into gamma/theta, stale delta, vega, vanna, volga, jump, carry, residual;
+  rows add up to the ledger P&L
+- minimum-variance deltas (Hull-White regression, sticky moneyness), fitted walk-forward; results go into `hedging.json`
 
 ## cli.py / plots.py
 - `optvol download | price | iv | run | figures`
