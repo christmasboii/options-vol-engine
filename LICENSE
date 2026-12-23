@@ -18,6 +18,6 @@ IN THE SOFTWARE.
 
 ---
 
-The files in results/ and figures/, and the numbers in README.md derived from them, are based on Binance Vision
+The files in results/ and figures/, the market-data chart in demo.ipynb, and the numbers in README.md derived from them, are based on Binance Vision
 data and are NOT covered by the MIT License. They are licensed under CC BY-NC-SA 4.0
 (https://creativecommons.org/licenses/by-nc-sa/4.0/), with attribution to Binance Vision.

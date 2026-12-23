@@ -152,3 +152,11 @@ def test_real_book_is_complete():
     assert real.positions["expiry"].max() <= pd.Timestamp("2023-10-24")
     for x in (real.spot, real.forward, real.smile_vol, real.atm_vol):
         assert np.isfinite(x).all()
+
+
+def test_std_differences_have_the_stated_sign():
+    positions = pd.DataFrame({"expiry": pd.to_datetime(["2024-01-05", "2024-01-12"]).repeat(50)})
+    z = np.random.default_rng(0).standard_normal(100)
+    d = hd.std_differences(positions, pd.DataFrame({"a": 3 * z, "b": z}), [("a", "b")])["a minus b"]
+    assert d["difference"] == pytest.approx(2 * z.std())
+    assert 0 < d["ci"][0] <= d["ci"][1]

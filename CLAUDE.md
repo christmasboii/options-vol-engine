@@ -24,3 +24,4 @@ Read this before starting work. `DESIGN.md` has the module contracts.
 - **A jump bucket can hide a quote overshoot whose reversal lands in another bucket.** On 17 August 2023 the implied forward printed 2% below spot and rebounded; the rebound is booked under carry.
 - **Removing "week" from the forecast features also removed "weekday"**, through a prefix match. Match feature names exactly.
 - **NumPy's BLAS threads slow parallel tests down**; set `OPENBLAS_NUM_THREADS=1` when running `pytest -n`.
+- **Parallel tests could read a half-written parquet cache** on the first run after a download. Caches are written under a private name and renamed.

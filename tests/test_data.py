@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import zipfile
 
 import numpy as np
@@ -112,3 +114,16 @@ def test_parity_forward_agrees_with_spot_at_the_stamped_time_only():
         return 1e4 * np.nanmedian(np.abs(f["forward"] / spot - 1))
 
     assert gap_bps(0) < 5 < min(gap_bps(-1), gap_bps(1))
+
+
+def test_cache_is_never_visible_half_written(monkeypatch, tmp_path):
+    cache = tmp_path / "x.parquet"
+
+    def interrupted(self, path):
+        Path(path).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        data._write_cache(pd.DataFrame({"a": [1]}), cache)
+    assert not cache.exists()

@@ -418,3 +418,12 @@ def check_months_and_implied(daily: pd.DataFrame, report: dict) -> None:
     assert implied["n_forecasts"] == 30
     assert implied["n_non_overlapping"] == 4 and set(implied["models"]) == {*fc.MODELS, "chosen", "implied"}
     assert (report["n_days"], report["n_incomplete_days"]) == (len(daily), 1)
+
+
+def test_test_period_uses_the_decay_from_all_development_data(daily, monkeypatch):
+    chosen = "har5+weekday+ewma/qlike"
+    monkeypatch.setattr(fc, "compare_on_development", lambda *a: {"chosen": chosen, "ewma_decay": 0.5})
+    monkeypatch.setattr(fc, "choose_decay", lambda *a: 0.96)
+    got = fc.evaluate(daily, 7)[1]["chosen"]
+    np.testing.assert_allclose(got, fc.candidate_forecast(daily, 7, chosen, 0.96))
+    assert not np.allclose(got, fc.candidate_forecast(daily, 7, chosen, 0.5))

@@ -13,7 +13,7 @@ Try it in the browser: the notebook prices an option, fits a smile to one real d
 | Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
 | Does the forecast beat simple methods? | For the next day, yes: QLIKE error is **56% lower** than reusing yesterday's value and 22% lower than a moving average (EWMA), over 2021 to 2026. For the next week, it does not beat the moving average reliably |
 | What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
-| What risk is left after hedging? | In about equal parts: volatility coming in different from what was priced, implied volatility changing, and price jumps |
+| What risk is left after hedging? | Roughly a third each, with wide uncertainty: realised volatility differing from implied, implied volatility changing, and hours when the price jumps |
 
 ## Volatility changes with strike
 
@@ -58,9 +58,11 @@ HAR regresses tomorrow's volatility on the last day, week and month. The last ro
 5-minute prices, which is less noisy, and allows for quieter weekends (the 7-day version also adds the EWMA). It was picked from
 25 candidates using 2019 and 2020 only, then run on the test period once.
 
-- **Next day:** it has the lowest QLIKE in every year. In vol points the gain over HAR is not significant (p = 0.21).
-- **Next 7 days:** the extra data did not help. It is no better than plain HAR on QLIKE and worse in vol points.
-- **All the regressions forecast too high:** by 6 to 9 vol points on average, and GARCH by 14.
+- **Next day:** it has the lowest QLIKE in every year. In vol points the gain over HAR is not significant (p = 0.21), and
+  on squared variance error, which a few extreme days dominate, HAR and EWMA score better (1.65 and 1.71 against 1.88, in 10⁻⁶).
+- **Next 7 days:** the extra data did not help. It is no better than plain HAR on QLIKE and worse in vol points, so
+  plain HAR is the one to use.
+- **All the regressions forecast too high in vol points:** by 6 to 9 on average, and GARCH by 14.
 
 QLIKE is the standard loss for variance forecasts. It punishes under-forecasting hard, which is why it separates the
 models more than RMSE does.
@@ -94,19 +96,26 @@ cause. Every hour of every position is repriced step by step to see what the res
 
 ![Risk attribution](figures/attribution.png)
 
-- **Hedging hourly**, the risk left splits about equally three ways. Small offsetting terms make up the difference to 100%, and
-  0.1% is unexplained.
+- **Hedging hourly**, the risk left splits roughly into thirds: 37%, 37% and 33%, less 7% from small offsetting terms. The
+  intervals are wide.
+- **"Price jumps" means everything that happened in 26 extreme hours**, including the jump in implied volatility. Without that
+  category, realised against implied volatility takes 53% and implied-volatility changes 46%. Two days, 14 June and 17 August 2023, drive it.
 - **Hedging daily**, the largest part is simply that the hedge is out of date.
-- **The jump share is uncertain** (6% to 77%): it comes from only 26 hours, above all the crash of 17 August 2023.
 - **The split depends on how options are marked.** With volatility held at its entry level, there is no implied-volatility term and
   realised against implied volatility rises to 63%.
 
 ### Smarter hedges did not help
 
 Implied volatility tends to move with the price, so the textbook delta is not the lowest-risk hedge in theory. Two corrections were
-fixed in advance and tested on 1,747 options over 106 days. The Hull-White (2017) regression changed one-day squared error
-by 2% (95% interval: 21% worse to 18% better), and moving the smile with the price made it 4% worse (10% worse to 6% better).
-Neither can be told apart from no change.
+fixed in advance and tested on one-day hedges over 106 days (1,747 option-days):
+
+| Correction | Change in squared error | 95% interval |
+|---|---|---|
+| Hull-White (2017) regression | 2% better | 21% worse to 18% better |
+| Moving the smile with the price | 4% worse | 10% worse to 6% better |
+
+Neither differs measurably from no change, and nor do they on positions held to expiry. For strikes above the forward, moving the
+smile was worse by 17% (1% to 23%).
 
 Using one at-the-money volatility for every delta hedges as well as using the full smile (0.61 against 0.63, a
 difference too small to measure). A better surface gives better prices here, not better hedges.
@@ -152,5 +161,6 @@ optvol figures                       # redraws figures/ from results/
 
 Market data comes from [Binance Vision](https://data.binance.vision/) under its
 [dataset terms](https://data.binance.vision/Binance_Vision-Terms_of_Use.pdf) (CC BY-NC-SA 4.0, non-commercial). No
-raw data is in this repository. The code is MIT licensed; `results/` and `figures/` are CC BY-NC-SA 4.0. This is a
+raw data is in this repository. The code is MIT licensed; `results/`, `figures/` and the market-data chart in
+`demo.ipynb` are CC BY-NC-SA 4.0. This is a
 student project with no connection to Binance, and nothing here is financial advice.

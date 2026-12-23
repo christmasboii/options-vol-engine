@@ -142,6 +142,13 @@ def clean_options(raw: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["ts", "expiry", "strike", "is_call"], ignore_index=True)
 
 
+def _write_cache(df: pd.DataFrame, cache: Path) -> None:
+    """Write under a private name, then rename, so that a parallel reader never sees half a file."""
+    tmp = cache.with_name(f"{cache.name}.{os.getpid()}.part")
+    df.to_parquet(tmp)
+    os.replace(tmp, cache)
+
+
 def load_options() -> pd.DataFrame:
     """All option snapshots. Columns: ts, expiry, strike, is_call, symbol, bid, ask, mid, mark,
     mark_iv, mark_delta, volume, open_interest, tau (years)."""
@@ -149,7 +156,7 @@ def load_options() -> pd.DataFrame:
     if cache.exists():
         return pd.read_parquet(cache)
     df = clean_options(pd.concat([_read_zip(f) for f in _raw_files("eoh")]))
-    df.to_parquet(cache)
+    _write_cache(df, cache)
     return df
 
 
@@ -171,7 +178,7 @@ def _load_bars(name: str, length: pd.Timedelta) -> pd.DataFrame:
         frames.append(x)
     df = pd.concat(frames).set_index("ts").sort_index()
     df = df[~df.index.duplicated()]
-    df.to_parquet(cache)
+    _write_cache(df, cache)
     return df
 
 

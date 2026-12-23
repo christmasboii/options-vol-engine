@@ -195,3 +195,12 @@ def test_wide_parity_pairs_are_dropped():
     q = make_quotes(skewed, {30: 30_000.0})
     q["bid"], q["ask"] = q["mid"] - 1_000, q["mid"] + 1_000  # call + put spread is over 5% of every strike
     assert surface.implied_forwards(q).empty
+
+
+def test_tighter_quotes_weigh_more():
+    q = make_quotes(skewed, {30: 30_100.0})
+    loose = q["strike"] == 28_000
+    q.loc[loose, "bid"], q.loc[loose, "ask"] = 0.85 * q["mid"], 1.15 * q["mid"]
+    v = surface.otm_vols(q, surface.implied_forwards(q)).set_index("strike")
+    assert v["weight"][28_000] < 0.5 * v["weight"][26_000]
+    np.testing.assert_allclose(v["weight"], 1 / np.maximum(v["iv_ask"] - v["iv_bid"], surface.WEIGHT_FLOOR))

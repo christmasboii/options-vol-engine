@@ -116,7 +116,7 @@ def hedging_figure(hedging: dict, path: Path) -> None:
 def attribution_figure(hedging: dict, path: Path) -> None:
     """Shares of hedged P&L variance, hourly and daily hedging, with 95% intervals."""
     terms = hedging["attribution"]["marked_at_current_vol"]
-    names = {"stale_delta": "Hedge out of date", "jump": "Price jumps", "vega": "Implied volatility changes",
+    names = {"stale_delta": "Hedge out of date", "jump": "Hours when the price jumps", "vega": "Implied volatility changes",
              "gamma_theta": "Realised vs implied volatility"}
     fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.2), sharey=True, sharex=True)
     for ax, rule, title in ((axes[0], "1h", "Hedged every hour"), (axes[1], "24h", "Hedged once a day")):

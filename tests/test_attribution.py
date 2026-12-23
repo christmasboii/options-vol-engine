@@ -413,3 +413,26 @@ def test_real_run_is_consistent(tmp_path):
         assert a.split("_")[-1] == b.split("_")[-1] and b.startswith("black")
     assert grid["black_1h"]["cost_at_5bps"] == pytest.approx(grid["black_1h"]["turnover"] * 0.0005)
     assert pd.Timestamp(mv["book"]["first_entry"]) > pd.Timestamp(mv["coefficients"]["end"][0])
+
+
+def test_panel_keeps_low_strikes_and_drops_wide_quotes(market):
+    options, close = market
+    low = panel_of(options, close)[0].query("strike < forward")
+    assert len(low) and (low["call_delta"] > 0.4).all()  # a CALL delta, although the quote is a put
+
+    strike = low["strike"].iloc[0]
+    wide = options.copy()
+    rows = wide["strike"] == strike
+    wide.loc[rows, "bid"], wide.loc[rows, "ask"] = 0.92 * wide["mid"], 1.08 * wide["mid"]  # 16% of mid
+    assert strike not in set(panel_of(wide, close)[0]["strike"])
+
+
+def test_far_strikes_do_not_bend_the_fitted_smile(market):
+    options, _ = market
+    vols = hd.quoted_vols(options, hd.implied_forwards(options))
+    vols = vols[vols["ts"] == vols["ts"].iloc[0]]
+    atm = hd.atm_vols(vols).set_index("expiry")["iv"]
+    z = np.log(vols["strike"] / vols["forward"]) / (vols["expiry"].map(atm) * np.sqrt(vols["tau"]))
+    far = z.abs() > at.MAX_Z
+    assert far.any()
+    pd.testing.assert_frame_equal(at.fit_smiles(vols), at.fit_smiles(vols.assign(iv=vols["iv"] + 0.3 * far)))
