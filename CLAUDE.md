@@ -25,3 +25,4 @@ Read this before starting work. `DESIGN.md` has the module contracts.
 - **Removing "week" from the forecast features also removed "weekday"**, through a prefix match. Match feature names exactly.
 - **NumPy's BLAS threads slow parallel tests down**; set `OPENBLAS_NUM_THREADS=1` when running `pytest -n`.
 - **Parallel tests could read a half-written parquet cache** on the first run after a download. Caches are written under a private name and renamed.
+- **Penalty grids that are too coarse hide arbitrage between their points.** 60 points a side sent 14 to 21% of snapshots to the fallback; 130 sent almost none. Always check on a different, finer grid than the one used to fit.

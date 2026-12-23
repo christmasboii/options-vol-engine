@@ -10,7 +10,7 @@ Try it in the browser: the notebook prices an option, fits a smile to one real d
 | Question | Result |
 |---|---|
 | Are the prices right? | Matches 12 textbook values (Hull, Haug); put-call parity holds to rounding error; Greeks match finite differences to 1 part in 10 million |
-| Does the surface predict strikes it never saw? | Yes: error of **1.2 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.3 against 19.1 on the outermost strikes (147 days) |
+| Does the surface predict strikes it never saw? | Yes: error of **1.1 vol points** against 7.4 for a flat volatility per expiry, on strikes hidden inside the quoted range; 3.1 against 19.1 on the outermost strikes (147 days) |
 | Does the forecast beat simple methods? | For the next day, yes: QLIKE error is **56% lower** than reusing yesterday's value and 22% lower than a moving average (EWMA), over 2021 to 2026. For the next week, it does not beat the moving average reliably |
 | What does hedging achieve? | Hedging every 4 hours removes **97%** of P&L variance; hedging hourly costs 67% more for a gain too small to measure here |
 | What risk is left after hedging? | Roughly a third each, with wide uncertainty: realised volatility differing from implied, implied volatility changing, and hours when the price jumps |
@@ -22,20 +22,27 @@ trade at higher implied volatility, most strongly when expiry is near.
 
 ![Fitted smiles](figures/smile.png)
 
-The engine fits this shape with **SVI**, five parameters per expiry, with a penalty on negative
-implied probabilities (butterfly arbitrage). The free fit had that problem in 11.3% of slices, the penalised one in 0.4%.
-Because SVI fits each expiry separately, neighbouring expiries can still contradict each other (calendar arbitrage):
-in 0.2% of pairs within the quoted strikes, but 24% far outside them. **SSVI** fits all expiries with one surface and
-rules both out, at the price of a looser fit.
+The engine fits this shape with **SVI**, five parameters per expiry. Fitting each expiry on its own leaves two kinds of
+arbitrage: negative implied probabilities (butterfly), and neighbouring expiries that contradict each other (calendar).
+The **arbitrage-free SVI** here refits the offending expiries together until both are gone.
+
+| Method | Butterfly arbitrage, share of expiries | Calendar arbitrage, share of neighbouring pairs |
+|---|---|---|
+| SVI, each expiry on its own | 0.6% | 38% (0.2% within the quoted strikes) |
+| SSVI, one formula for all expiries | none | none |
+| **Arbitrage-free SVI** | none | none |
+
+Both are checked far beyond the quoted strikes. If the refit fails, the snapshot falls back to SSVI, which happened in 2 of 438.
 
 **The test:** hide 30% of the strikes, fit on the rest, predict the hidden ones. Only two-sided quotes with a usable
 spread are used, so the figures describe the liquid part of the market.
 
 ![Held-out strikes](figures/heldout.png)
 
-- Between quoted strikes, a cubic spline is about as good as SVI: the 95% interval for the difference includes zero.
-- Beyond the quoted range SVI is clearly better, 3.3 vol points against 9.8 for the spline. Measured in USDT, though, SSVI has the
-  lower RMSE there (44 against 69).
+- Removing the arbitrage also lowered the error: by 0.08 vol points inside the range (95% interval 0.02 to 0.17) and by 0.25
+  on the outermost strikes (0.20 to 0.30).
+- Beyond the quoted range it is far better than a cubic spline, 3.1 vol points against 9.8. Measured in USDT, though, SSVI has the
+  lowest RMSE there (44 against 62).
 - Yesterday's SVI smile predicts today's quotes with an error of 2.7 vol points, against 10.4 for yesterday's flat volatility.
 
 ## Forecasting volatility
@@ -133,7 +140,7 @@ optvol price --help                  # Black-Scholes, binomial tree or Monte Car
 optvol iv --help                     # implied volatility from a price
 
 optvol download                      # about 110 MB from Binance's public archive, checksums verified
-optvol run all                       # rewrites results/, about 90 seconds on 4 cores
+optvol run all                       # rewrites results/, about 2 minutes on 4 cores
 optvol figures                       # redraws figures/ from results/
 ```
 

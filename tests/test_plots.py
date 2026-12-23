@@ -37,7 +37,8 @@ def test_heldout_panels_show_the_right_test(drawn):
     surface = json.loads((RESULTS / "surface.json").read_text())
     plots.heldout_figure(surface, None)
     for ax, key in zip(drawn[0].axes, ("heldout_interpolation", "heldout_extrapolation")):
-        assert bars(ax)["SVI (per expiry)"] == pytest.approx(surface[key]["methods"]["svi"]["iv_rmse"])
+        assert bars(ax)["Arbitrage-free SVI"] == pytest.approx(
+            surface[key]["methods"]["svi_joint"]["iv_rmse"])
         assert bars(ax)["One flat vol per expiry"] == pytest.approx(
             surface[key]["methods"]["flat_expiry"]["iv_rmse"])
     assert "outermost" in drawn[0].axes[1].get_title(loc="left")

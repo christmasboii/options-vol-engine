@@ -22,6 +22,7 @@ All functions are vectorised with NumPy broadcasting; invalid inputs give NaN ra
 - `otm_vols(quotes, forwards)`: out-of-the-money mid/bid/ask implied vols, with k = ln(K/F), w = iv^2 tau, vega
 - `SVISlice` (raw SVI: a, b, rho, m, sigma) with `.fit`, `.total_variance(k)`, `.vol(k)`, `.butterfly_g(k)`
 - `SSVISurface`: one arbitrage-aware surface across expiries
+- `repair(...)` / `svi_joint`: refits crossing SVI slices together until butterfly and calendar arbitrage are gone
 - `heldout_test(...)`: strikes left out of the fit, against flat vol AND against interpolation
 - `run(out_dir)`: writes `results/surface.json`
 

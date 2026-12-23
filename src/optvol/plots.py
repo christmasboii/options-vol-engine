@@ -51,14 +51,15 @@ def smile_figure(surface: dict, path: Path) -> None:
 
 def heldout_figure(surface: dict, path: Path) -> None:
     names = {"flat_expiry": "One flat vol per expiry", "quadratic": "Quadratic smile", "linear": "Linear interpolation",
-             "ssvi": "SSVI (one surface)", "spline": "Cubic spline", "svi": "SVI (per expiry)"}
+             "ssvi": "SSVI (one surface)", "spline": "Cubic spline", "svi": "SVI, each expiry alone",
+             "svi_joint": "Arbitrage-free SVI"}
     fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.7), sharey=True)
     for ax, key, title in ((axes[0], "heldout_interpolation", "Hidden strikes inside the range"),
                            (axes[1], "heldout_extrapolation", "Hidden outermost strikes")):
         rows = [surface[key]["methods"][m] for m in names]
         value = np.array([r["iv_rmse"] for r in rows])
         ci = np.array([r["iv_rmse_ci95"] for r in rows]).T
-        ax.barh(list(names.values()), value, height=0.62, color=[BLUE if m == "svi" else GREY for m in names],
+        ax.barh(list(names.values()), value, height=0.62, color=[BLUE if m == "svi_joint" else GREY for m in names],
                 xerr=[value - ci[0], ci[1] - value], ecolor=MUTED, error_kw={"lw": 1})
         for y, v in enumerate(value):
             ax.text(max(v, ci[1][y]) + value.max() * 0.02, y, f"{v:.1f}", va="center", color=INK)
